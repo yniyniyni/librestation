@@ -210,3 +210,19 @@ func RingBlink(c asset.RGB, t time.Duration) Ring {
 	}
 	return r
 }
+
+// RingPulse breathes the whole ring in c: a 2 s cycle between a quarter of c
+// and c itself, so it is never dark.
+func RingPulse(c asset.RGB, t time.Duration) Ring {
+	k := 0.25 + 0.75*(0.5-0.5*math.Cos(2*math.Pi*float64(t%(2*time.Second))/float64(2*time.Second)))
+	v := asset.RGB{R: mix8(0, c.R, k), G: mix8(0, c.G, k), B: mix8(0, c.B, k)}
+	var r Ring
+	for i := range r {
+		r[i] = v
+	}
+	return r
+}
+
+func mix8(a, b uint8, p float64) uint8 {
+	return uint8(float64(a) + (float64(b)-float64(a))*p + 0.5)
+}

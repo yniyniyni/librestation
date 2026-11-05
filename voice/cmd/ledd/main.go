@@ -110,6 +110,13 @@ func handleEvent(sc *scene.Scene, a *api, e proto.Event) {
 		sc.Ring(e.A)
 	case "timer":
 		sc.Timer(e.V)
+	case "bt":
+		switch e.A {
+		case "visible", "playing":
+			sc.BT(e.A)
+		case "connect", "disconnect":
+			sc.BTShot(e.A)
+		}
 	case "audio":
 		sc.Audio(e.Level, bands12(e.Bands))
 	case "ai":
@@ -183,6 +190,9 @@ func loadAssets(dir string) scene.Assets {
 	as.TimerLoop = gif("timer", "25x16_timer_loop.gif")
 	as.AlarmRing = led("budilnik-12.led")
 	as.TimerRing = led("timer.led")
+	as.BTConnect = gif("bluetooth", "25x16_Bluetooth_Connect.gif")
+	as.BTDisconnect = gif("bluetooth", "25x16_Bluetooth_Disconnect.gif")
+	as.BTPlayingRing = led("bluetooth_playing.led")
 	log.Printf("ledd: loaded %d assets from %s", n, dir)
 	return as
 }

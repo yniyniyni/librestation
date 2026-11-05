@@ -292,3 +292,18 @@ func TestScopeAndClockBarAndAnim(t *testing.T) {
 		t.Fatal("nil anim not blank")
 	}
 }
+
+func TestRingPulse(t *testing.T) {
+	c := asset.RGB{B: 200}
+	lo, hi := 255, 0
+	for ms := 0; ms < 2000; ms += 20 {
+		r := RingPulse(c, time.Duration(ms)*time.Millisecond)
+		if r[0] != r[12] || r[0].R != 0 || r[0].G != 0 {
+			t.Fatalf("t=%d: ring not uniform blue: %+v", ms, r[0])
+		}
+		lo, hi = min(lo, int(r[0].B)), max(hi, int(r[0].B))
+	}
+	if lo == 0 || lo >= hi || hi > 200 {
+		t.Errorf("pulse range %d..%d: want it to breathe, never dark, never above the color", lo, hi)
+	}
+}

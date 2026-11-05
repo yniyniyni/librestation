@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"voice/internal/led/anim"
 	"voice/internal/led/proto"
 	"voice/internal/led/scene"
 )
@@ -175,4 +176,14 @@ func TestBandsPadded(t *testing.T) {
 	if g := bands12(long); g[11] != 5 {
 		t.Fatalf("%v", g)
 	}
+}
+
+func TestHandleEventBT(t *testing.T) {
+	now := time.Date(2026, 1, 1, 12, 0, 0, 0, time.UTC)
+	sc := scene.New(scene.Assets{}, func() time.Time { return now })
+	handleEvent(sc, nil, proto.Event{T: "bt", A: "playing"})
+	if _, ring := sc.Frame(); ring == (anim.Ring{}) {
+		t.Error("bt playing did not light the ring")
+	}
+	handleEvent(sc, nil, proto.Event{T: "bt", A: "nonsense"}) // ignored
 }
