@@ -49,6 +49,7 @@ echo "building voiced, ledd"
 (cd "$here" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -o dist/voiced ./cmd/voiced)
 (cd "$here" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -o dist/ledd ./cmd/ledd)
 ANDROID_SDK="$sdk" sh "$here/mic/build.sh"
+ANDROID_SDK="$sdk" sh "$here/btapp/build.sh"
 
 ndk=${NDK:-}
 if [ -z "$ndk" ]; then
@@ -169,6 +170,13 @@ EOF2
 adb_cmd push "$here/dist/ledd-assets.sh" "$base/ledd-assets.sh"
 root_shell "sh $base/ledd-assets.sh" || echo "warning: ledd asset copy failed, keeping existing assets"
 adb_cmd shell "rm -f $base/ledd-assets.sh"
+
+# Bluetooth event app: an ordinary APK, because a root app_process cannot receive
+# broadcasts. pm install -r works from the plain shell user. soloist-service.sh
+# keeps its service started; start it now too (harmless if already running).
+echo "installing org.librestation.bt"
+adb_cmd install -r "$here/dist/btapp.apk"
+adb_cmd shell am startservice -n org.librestation.bt/.Events
 
 root_shell "ls -l $voice_dir $soloist_dir"
 printf '%s\n' "deployed to $dev: voice=$voice_dir soloist=$soloist_dir"

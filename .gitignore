@@ -16,6 +16,7 @@ rootfs.tar.xz
 # secrets — never commit (they live only on the speaker)
 api-key
 *.key
+*.keystore
 xray.json
 xray.json.off
 .env
