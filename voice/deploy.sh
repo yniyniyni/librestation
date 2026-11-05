@@ -114,7 +114,7 @@ else
 fi
 
 for f in voice/dist/voiced voice/dist/ledd voice/dist/mic.dex voice/dist/negatives.bin \
-    voice/mic/mic.sh voice/mic/hwvol.sh; do
+    voice/mic/mic.sh voice/mic/hwvol.sh voice/mic/btctl.sh; do
     adb_cmd push "$here/../$f" "$stage/voice/"
 done
 # Stock phrases voiced plays when the network or Gemini fails. The stock
@@ -151,7 +151,7 @@ for f in $stage/voice/*; do mv -f \"\$f\" $voice_dir/; done
 for f in $stage/sounds/*; do if [ -f \"\$f\" ]; then mv -f \"\$f\" $voice_dir/sounds/; fi; done
 for f in $stage/soloist/*; do mv -f \"\$f\" $soloist_dir/; done
 rm -rf $stage"
-root_shell "chmod 755 $voice_dir/voiced $voice_dir/ledd $voice_dir/mic.sh $voice_dir/hwvol.sh $soloist_dir/soloist-service.sh $soloist_dir/setup-rootfs.sh $soloist_dir/chroot.sh $soloist_dir/start.sh $soloist_dir/stop.sh $soloist_dir/aaudio_pipe
+root_shell "chmod 755 $voice_dir/voiced $voice_dir/ledd $voice_dir/mic.sh $voice_dir/hwvol.sh $voice_dir/btctl.sh $soloist_dir/soloist-service.sh $soloist_dir/setup-rootfs.sh $soloist_dir/chroot.sh $soloist_dir/start.sh $soloist_dir/stop.sh $soloist_dir/aaudio_pipe
 chmod 644 $soloist_dir/javaenv.sh"
 
 # Stock LED assets (25x16 frames, fonts) are readable only as root.
