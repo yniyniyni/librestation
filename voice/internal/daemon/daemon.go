@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 	"voice/internal/alarms"
+	"voice/internal/bt"
 
 	miccap "voice/internal/capture"
 	"voice/internal/dsp"
@@ -84,10 +85,14 @@ type WakeModel struct {
 	Model    *ycmd.Model
 }
 
-// BluetoothControl is bt.Manager as the quick commands use it.
+// BluetoothControl is bt.Manager as the quick commands and the panel use it.
 type BluetoothControl interface {
 	TurnOn(visible bool) error
 	TurnOff() error
+	MakeVisible() error
+	SetName(string) error
+	Forget(addr string) error
+	State() bt.State
 }
 
 // runBluetooth runs a bt_on or bt_off action; never under d.mu.

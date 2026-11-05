@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+	"voice/internal/bt"
 
 	"voice/internal/judge"
 	"voice/internal/kws"
@@ -52,9 +53,11 @@ type enrollView struct {
 }
 
 type stateView struct {
-	Alarms  *alarmsView `json:"alarms"` // null without alarms
-	Station string      `json:"station"`
-	Audio   struct {
+	Alarms *alarmsView `json:"alarms"` // null without alarms
+	// Bluetooth is null without Bluetooth.
+	Bluetooth *bt.State `json:"bluetooth"`
+	Station   string    `json:"station"`
+	Audio     struct {
 		OK    bool    `json:"ok"`
 		Error string  `json:"error,omitempty"`
 		Level float64 `json:"level"`
@@ -189,6 +192,7 @@ func (d *Daemon) state() stateView {
 	var v stateView
 	v.Volume = d.volumeView()
 	v.Alarms = d.alarmsView()
+	v.Bluetooth = d.bluetoothView()
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	v.Station = d.stationName()
@@ -358,6 +362,7 @@ func (d *Daemon) Handler() http.Handler {
 	})
 	mux.HandleFunc("GET "+apiBase+"/events", d.serveEvents)
 	d.alarmRoutes(api)
+	d.btRoutes(api)
 	api("GET /hits", func(w http.ResponseWriter, r *http.Request) error {
 		writeJSON(w, map[string][]Hit{"hits": d.state().Hits})
 		return nil
@@ -716,7 +721,7 @@ func (d *Daemon) info() map[string]any {
 	d.mu.Unlock()
 	return map[string]any{"api_version": APIVersion, "name": name, "features": map[string]bool{
 		"assistant": d.opt.Assistant != nil, "judge": d.opt.Judge != nil, "led": d.opt.LED != nil,
-		"player": d.opt.Actuator != nil, "quick": d.opt.Commands != nil, "volume": d.opt.Volume != nil, "alarms": d.opt.Alarms != nil,
+		"player": d.opt.Actuator != nil, "quick": d.opt.Commands != nil, "volume": d.opt.Volume != nil, "alarms": d.opt.Alarms != nil, "bluetooth": d.opt.Bluetooth != nil,
 	}}
 }
 

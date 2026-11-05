@@ -12,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"voice/internal/bt"
 	miccap "voice/internal/capture"
 	"voice/internal/wav"
 	"voice/internal/ycmd"
@@ -596,6 +597,7 @@ func TestSpotCommandsReturnsChannelZero(t *testing.T) {
 type fakeBT struct {
 	mu    sync.Mutex
 	calls []string
+	st    bt.State
 }
 
 func (b *fakeBT) rec(s string) error {
@@ -606,6 +608,10 @@ func (b *fakeBT) rec(s string) error {
 }
 func (b *fakeBT) TurnOn(visible bool) error { return b.rec(fmt.Sprintf("on(%v)", visible)) }
 func (b *fakeBT) TurnOff() error            { return b.rec("off") }
+func (b *fakeBT) MakeVisible() error        { return b.rec("visible") }
+func (b *fakeBT) SetName(n string) error    { return b.rec("name(" + n + ")") }
+func (b *fakeBT) Forget(a string) error     { return b.rec("forget(" + a + ")") }
+func (b *fakeBT) State() bt.State           { return b.st }
 func (b *fakeBT) got() []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()

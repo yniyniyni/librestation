@@ -93,7 +93,7 @@ dns-sd -B _librestation._tcp
 
 ```json
 {"api_version": 1, "name": "localhost",
- "features": {"alarms": true, "assistant": true, "judge": true, "led": true, "player": true, "quick": true, "volume": true}}
+ "features": {"alarms": true, "assistant": true, "bluetooth": true, "judge": true, "led": true, "player": true, "quick": true, "volume": true}}
 ```
 
 **`GET /state`** отдаёт снимок. `null` у `volume` значит, что управления громкостью нет; `null` у
@@ -192,6 +192,32 @@ dns-sd -B _librestation._tcp
 **`POST /ring/snooze`** откладывает на 10 минут будильник, который звенит или прозвенел не
 раньше 2 минут назад, и отвечает `{"until": "..."}`; нечего откладывать — `409`.
 **`POST /ring/test`** звонит как будильник, без самого будильника.
+
+### Bluetooth
+
+Поле `bluetooth` в `/state` содержит то же, что `GET /bluetooth`; `null` значит, что Bluetooth
+не настроен. Тогда все адреса `/bluetooth` отвечают `404` «Bluetooth недоступен». Любое изменение
+будит поток `/events`.
+
+**`GET /bluetooth`** отвечает так. `visible` — колонку сейчас можно найти и спарить, до
+`visible_until`; `error` — последняя ошибка. Внутри устройства `connected` — подключено, `playing` —
+играет.
+
+```json
+{
+  "on": true, "visible": true, "visible_until": "2026-11-05T12:10:00+03:00", "name": "LibreStation",
+  "devices": [{"addr": "AA:BB:CC:DD:EE:FF", "name": "Телефон", "connected": true, "playing": false}],
+  "error": ""
+}
+```
+
+**`PATCH /bluetooth`** с `{"on": true|false}` включает и выключает Bluetooth (включённый без
+видимости), с `{"name": "..."}` меняет имя. Можно прислать оба поля. Имя: от 1 до 64 символов без
+управляющих, лишние пробелы по краям убираются, иначе `400`; при неверном имени ничего не меняется.
+**`POST /bluetooth/visible`** включает Bluetooth, если он выключен, и делает колонку видимой на
+несколько минут; повторный вызов продлевает. **`DELETE /bluetooth/devices/{addr}`** забывает
+спаренное устройство; адрес вида `AA:BB:CC:DD:EE:FF`, иначе `400`. Все три отвечают новым
+состоянием, как `GET /bluetooth`.
 
 ### Срабатывания
 

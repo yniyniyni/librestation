@@ -338,6 +338,17 @@
           <div id="quickgroups" hidden></div>
         </div>
       </div>
+      <div id="btgroup" hidden>
+        <h2 class="gtitle">Bluetooth</h2>
+        <div class="group">
+          <div id="bterr" class="bad small" hidden></div>
+          <label class="field"><span>Bluetooth<br><span class="muted small">колонка как приёмник звука для телефона</span></span><input type="checkbox" class="sw" id="bton"></label>
+          <div class="field" id="btvisrow"><span>Видимость<br><span class="muted small" id="btvisnote"></span></span><button id="btvisible">Сделать видимой</button></div>
+          <div class="field" id="btnamerow"><span>Имя</span>
+            <span class="row"><input type="text" id="btname" maxlength="64" placeholder="LibreStation" aria-label="Имя колонки в Bluetooth"><button id="btnamesave">Сохранить</button></span></div>
+          <div id="btdevices"></div>
+        </div>
+      </div>
       <div>
         <h2 class="gtitle">Проверка срабатываний</h2>
         <div class="group">
@@ -658,6 +669,39 @@ $("ledbright").oninput = () => { $("ledbrightv").textContent = $("ledbright").va
 $("ledai").onclick = () => run($("ledai"), async () => renderLED(await api("PUT", "/led/ai", { on: !(led && led.ai) })));
 
 // ---- what shows now
+// ---- bluetooth
+function btLeft(bt) {
+  return bt.visible && bt.visible_until ? Math.max(0, Math.ceil((new Date(bt.visible_until) - Date.now()) / 1000)) : 0;
+}
+function btVisText(bt) {
+  const left = btLeft(bt);
+  return left ? "видна ещё " + clockText(left) : bt.on ? "скрыта: подключаются только спаренные" : "";
+}
+function btDeviceRow(d) {
+  const st = [d.playing ? "играет" : "", d.connected ? "подключено" : ""].filter(Boolean).join(" · ");
+  return `<div class="field"><span>${esc(d.name || d.addr)}<br><span class="muted small">${esc(st || "не подключено")}</span></span>
+    <button class="danger" data-btforget="${esc(d.addr)}" data-btname="${esc(d.name || d.addr)}">Забыть</button></div>`;
+}
+function renderBluetooth(s) {
+  const bt = s.bluetooth;
+  $("btgroup").hidden = !bt;
+  if (!bt) return;
+  $("bterr").hidden = !bt.error;
+  $("bterr").textContent = bt.error ? "Bluetooth: " + bt.error : "";
+  setChecked($("bton"), bt.on);
+  $("btvisible").disabled = !bt.on;
+  $("btvisible").textContent = btLeft(bt) ? "Продлить видимость" : "Сделать видимой";
+  $("btvisnote").textContent = btVisText(bt);
+  setValue($("btname"), bt.name || "");
+  setHTML($("btdevices"), (bt.devices || []).map(btDeviceRow).join("") || `<div class="field muted">Спаренных устройств нет</div>`);
+}
+setInterval(() => {
+  if (tab === "settings" && state && state.bluetooth && state.bluetooth.visible) {
+    $("btvisnote").textContent = btVisText(state.bluetooth);
+    if (!btLeft(state.bluetooth)) renderBluetooth(state);
+  }
+}, 1000);
+
 // ---- alarms
 const DAY_NAMES = ["", "пн", "вт", "ср", "чт", "пт", "сб", "вс"];
 let alarmEdit = "", soundsLoaded = false;
@@ -772,7 +816,7 @@ function render() {
   $("brand").textContent = name; document.title = name;
   renderHome(s);
   if (tab === "words") { renderWords(s); renderEnroll(s); renderTrain(s); }
-  if (tab === "settings") renderSettings(s);
+  if (tab === "settings") { renderSettings(s); renderBluetooth(s); }
   if (tab === "alarms") renderAlarms(s);
 }
 function renderHits() {
@@ -909,6 +953,7 @@ document.addEventListener("change", (ev) => {
   if (settingsPatch[t.id]) run(null, async () => { await api("PATCH", "/settings", settingsPatch[t.id](t)); done(); });
   if (t.id === "knobstep") run(null, async () => { await api("PATCH", "/volume", { knob_step: +t.value }); done(); });
   if (t.id === "ledauto" || t.id === "ledbright" || ds.led) { saveLED(); done(); }
+  if (t.id === "bton") run(null, () => api("PATCH", "/bluetooth", { on: t.checked }));
   if ("quickon" in ds) run(null, () => api("PATCH", "/settings", { quick: { off: !t.checked } }));
   if (ds.quick) run(null, () => api("PATCH", "/settings", { quick: { group: ds.quick, on: t.checked } }));
   if (ds.stockwake) run(null, () => api("PATCH", "/settings", { stock_wake: { [ds.stockwake]: t.checked } }));
@@ -926,6 +971,13 @@ document.addEventListener("click", (ev) => {
     if (await ask("Удалить будильник?", { ok: "Удалить", danger: true })) {
       await api("DELETE", "/alarms/" + ds.alarmdel);
       if (alarmEdit === ds.alarmdel) alarmFormReset();
+    }
+  });
+  if (t.id === "btvisible") run(t, () => api("POST", "/bluetooth/visible"));
+  if (t.id === "btnamesave") run(t, () => api("PATCH", "/bluetooth", { name: $("btname").value.trim() }));
+  if (ds.btforget) run(t, async () => {
+    if (await ask(`Забыть «${ds.btname}»? Чтобы подключиться снова, телефон нужно спарить заново.`, { ok: "Забыть", danger: true })) {
+      await api("DELETE", "/bluetooth/devices/" + encodeURIComponent(ds.btforget));
     }
   });
   if (ds.timerpause) run(t, () => api("PATCH", "/timers/" + ds.timerpause, { paused: ds.paused !== "1" }));
