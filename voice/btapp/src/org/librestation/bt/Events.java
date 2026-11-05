@@ -51,19 +51,32 @@ public class Events extends Service {
         BluetoothDevice d = i.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE);
         switch (a) {
         case A2DP_CONN: {
-            int st = i.getIntExtra("android.bluetooth.profile.extra.STATE", 0);
-            o.put("e", "a2dp");
-            o.put("addr", d == null ? "" : d.getAddress());
-            o.put("name", d == null || d.getName() == null ? "" : d.getName());
-            o.put("state", st == 2 ? "connected" : "disconnected");
-            break;
+            int st = i.getIntExtra("android.bluetooth.profile.extra.STATE", -1);
+            // CONNECTING (1) and DISCONNECTING (3) are transitions, not states
+            if (st != 2 && st != 0) return;
+            String addr = d == null ? "" : d.getAddress();
+            String name = d == null || d.getName() == null ? "" : d.getName();
+            synchronized (lock) {
+                if (st == 2) {
+                    connected.put(addr, name);
+                } else {
+                    connected.remove(addr);
+                    playing.remove(addr);
+                }
+                enqueue(a2dpLine(addr, name, st == 2));
+            }
+            return;
         }
         case A2DP_PLAY: {
             int st = i.getIntExtra("android.bluetooth.profile.extra.STATE", 11);
             o.put("e", "play");
             o.put("addr", d == null ? "" : d.getAddress());
             o.put("playing", st == 10);
-            break;
+            synchronized (lock) {
+                playing.put(d == null ? "" : d.getAddress(), st == 10);
+                enqueue(o.toString());
+            }
+            return;
         }
         case VOLUME:
             o.put("e", "volume");
@@ -78,6 +91,36 @@ public class Events extends Service {
             return;
         }
         enqueue(o.toString());
+    }
+
+    // Last known state per address, replayed after every (re)connect to voiced.
+    private final Object lock = new Object();
+    private final java.util.Map<String, String> connected = new java.util.LinkedHashMap<>();
+    private final java.util.Map<String, Boolean> playing = new java.util.HashMap<>();
+
+    private static String a2dpLine(String addr, String name, boolean up) throws Exception {
+        JSONObject o = new JSONObject();
+        o.put("e", "a2dp");
+        o.put("addr", addr);
+        o.put("name", name);
+        o.put("state", up ? "connected" : "disconnected");
+        return o.toString();
+    }
+
+    // Replaces whatever piled up while voiced was away with the current picture.
+    private void snapshot() throws Exception {
+        synchronized (lock) {
+            queue.clear();
+            for (java.util.Map.Entry<String, String> e : connected.entrySet()) {
+                enqueue(a2dpLine(e.getKey(), e.getValue(), true));
+                JSONObject p = new JSONObject();
+                p.put("e", "play");
+                p.put("addr", e.getKey());
+                Boolean pl = playing.get(e.getKey());
+                p.put("playing", pl != null && pl);
+                enqueue(p.toString());
+            }
+        }
     }
 
     private void enqueue(String line) {
@@ -112,10 +155,9 @@ public class Events extends Service {
                 s.connect(new InetSocketAddress("127.0.0.1", PORT), 2000);
                 s.setTcpNoDelay(true);
                 OutputStream out = s.getOutputStream();
-                // Lines queued while disconnected are stale; the hello announces a fresh session.
-                queue.clear();
                 out.write("{\"e\":\"hello\"}\n".getBytes(StandardCharsets.UTF_8));
                 out.flush();
+                snapshot();
                 Log.i(TAG, "connected");
                 // voiced never sends; a read returning means it went away. Close so the loop notices.
                 Thread watch = new Thread(new Runnable() {
