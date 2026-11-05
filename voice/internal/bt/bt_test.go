@@ -641,3 +641,61 @@ func TestHelperRestartReappliesState(t *testing.T) {
 			slices.Contains(l[i:], "name_Кухня") && slices.Contains(l[i:], "visible_300")
 	})
 }
+
+// Only a new connection ends visibility: an already connected phone reported
+// again (hello, snapshot, helper restart) leaves the speaker visible for a second
+// device.
+func TestVisibleSurvivesReportsOfAConnectedDevice(t *testing.T) {
+	g := newRig(t)
+	g.c.list = Reply{Devices: []Device{{Addr: phone, Name: "Pixel 8", Connected: true}}}
+	g.restore()
+	g.m.Event(connected(phone))
+	g.m.MakeVisible()
+	g.c.take()
+
+	g.m.Event(Event{E: "hello"})
+	g.m.Event(connected(phone))
+	g.m.Event(Event{E: "play", Addr: phone})
+	g.wantCmds("list")
+	if !g.m.State().Visible {
+		t.Fatal("hello and snapshot ended visibility")
+	}
+
+	g.advance(time.Minute)
+	g.c.take()
+	g.c.restart()
+	g.wantCmds("name LibreStation", "visible 240", "list")
+	if !g.m.State().Visible {
+		t.Fatal("helper restart ended visibility")
+	}
+
+	g.c.list.Devices = append(g.c.list.Devices, Device{Addr: "11:22:33:44:55:66", Name: "iPad"})
+	if err := g.m.Forget("99:88:77:66:55:44"); err != nil {
+		t.Fatal(err)
+	}
+	g.wantCmds("forget 99:88:77:66:55:44", "list")
+	if !g.m.State().Visible {
+		t.Fatal("Forget ended visibility")
+	}
+
+	g.m.Event(connected("11:22:33:44:55:66"))
+	g.wantCmds("connectable")
+	if g.m.State().Visible {
+		t.Error("a new connection did not end visibility")
+	}
+}
+
+// A connection that only the list shows (its event lost while the app was away)
+// still ends visibility.
+func TestResyncNewConnectionEndsVisibility(t *testing.T) {
+	g := newRig(t)
+	g.restore()
+	g.m.MakeVisible()
+	g.c.take()
+	g.c.list = Reply{Devices: []Device{{Addr: phone, Name: "Pixel 8", Connected: true}}}
+	g.m.Event(Event{E: "hello"})
+	g.wantCmds("list", "connectable")
+	if g.m.State().Visible {
+		t.Error("still visible")
+	}
+}

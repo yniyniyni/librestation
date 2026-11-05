@@ -338,11 +338,13 @@ func (m *Manager) a2dp(e Event) {
 	d := m.deviceLocked(e.Addr, up)
 	var cmds []string
 	var cbs []func()
+	fresh := false
 	if d != nil {
 		if e.Name != "" {
 			d.Name = e.Name
 		}
 		if d.Connected != up {
+			fresh = up
 			d.Connected = up
 			shot := "disconnect"
 			if up {
@@ -357,7 +359,7 @@ func (m *Manager) a2dp(e Event) {
 		}
 	}
 	if up {
-		cmds = m.connectedLocked()
+		cmds = m.connectedLocked(fresh)
 	}
 	m.mu.Unlock()
 	m.send(cmds...)
@@ -366,13 +368,15 @@ func (m *Manager) a2dp(e Event) {
 	m.changed()
 }
 
-// connectedLocked is what a device connected asks of the adapter: the first
-// connection ends visibility, and nothing may stay connected while off.
-func (m *Manager) connectedLocked() []string {
+// connectedLocked is what a device reported connected asks of the adapter:
+// nothing may stay connected while off, and a new connection (fresh: it was not
+// connected before) ends visibility. A device already connected and reported
+// again does not: the speaker stays visible for a second one.
+func (m *Manager) connectedLocked(fresh bool) []string {
 	if !m.on {
 		return []string{"off"}
 	}
-	if !m.until.IsZero() {
+	if fresh && !m.until.IsZero() {
 		m.until = time.Time{}
 		return []string{m.modeLocked()}
 	}
@@ -424,15 +428,18 @@ func (m *Manager) resync() []func() {
 	old := m.devices
 	devices := make([]Device, 0, len(r.Devices))
 	var cbs []func()
-	anyUp := false
+	anyUp, fresh := false, false
 	for _, d := range r.Devices {
 		d.Addr = strings.ToUpper(d.Addr)
 		d.Playing = false
+		was := false
 		for _, o := range old {
 			if o.Addr == d.Addr {
 				d.Playing = o.Playing && d.Connected
+				was = o.Connected
 			}
 		}
+		fresh = fresh || d.Connected && !was
 		anyUp = anyUp || d.Connected
 		devices = append(devices, d)
 	}
@@ -452,7 +459,7 @@ func (m *Manager) resync() []func() {
 	m.devices = devices
 	var cmds []string
 	if anyUp {
-		cmds = m.connectedLocked()
+		cmds = m.connectedLocked(fresh)
 	}
 	m.mu.Unlock()
 	m.send(cmds...)
