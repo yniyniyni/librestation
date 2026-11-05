@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"voice/internal/alarms"
+	"voice/internal/bt"
 	"voice/internal/daemon"
 	"voice/internal/input"
 	"voice/internal/judge"
@@ -122,19 +123,25 @@ func cmdRun(args []string) error {
 	// The daemon watches playback and volume changes from every source to
 	// tell when the user takes a voice command back; it is created last.
 	var dmn atomic.Pointer[daemon.Daemon]
+	// One music source at a time: Spotify through Soloist or the phone over
+	// Bluetooth; the daemon sees the playback of both.
+	src := &sources{keys: inputKey, onPlayback: func(status string) {
+		if d := dmn.Load(); d != nil {
+			d.ObservePlayback(status)
+		}
+	}}
 	var vol *volume.Sync
-	volReady := make(chan struct{})
+	// Events wait the few instants until src and vol are set up.
+	ready := make(chan struct{})
 	sol := soloist.Dial(ctx, opt.Soloist, func(e soloist.Event) {
-		if d := dmn.Load(); d != nil && (e.Type == "playback_state" || e.Type == "playback_changed") {
-			d.ObservePlayback(e.Status)
+		<-ready
+		if e.Type == "playback_state" || e.Type == "playback_changed" {
+			src.Soloist(e.Status)
 		}
-		select {
-		case <-volReady:
-			vol.OnEvent(e)
-		default:
-		}
+		vol.OnEvent(e)
 	})
 	defer sol.Close()
+	src.sol = sol
 	vol = volume.New(sol, filepath.Join(opt.DataDir, "volume"))
 	vol.Out = func(v int) {
 		out.set(v)
@@ -143,26 +150,26 @@ func cmdRun(args []string) error {
 		}
 	}
 	vol.Resumed = out.refresh
-	close(volReady)
+	close(ready)
 	go vol.Run(ctx)
-	opt.Actuator = actuator{sol, vol}
+	opt.Actuator = actuator{src, vol}
+	// The phone's side; nil until Bluetooth is set up here.
+	var bm *bt.Manager
+	connectPhone(bm, src, vol)
 
 	// The speaker and Spotify serve alarms even with no assistant to talk to.
 	spk := newSpeaker(strings.Fields(ac.speakerCmd), func() { out.refresh(vol.Volume()) })
 	defer spk.Close()
 	sp := spotifyapi.New(ac.spotifyToken, ac.spotifyDevice)
 	rng := &ringer{
-		sounds: filepath.Join(ac.sounds, "alarm"),
-		play:   spk.Play,
-		flush:  spk.Flush,
-		hold:   out.hold,
-		volume: vol.Volume,
-		playing: func() bool {
-			d := dmn.Load()
-			return d != nil && d.Playing()
-		},
-		pause:  sol.Pause,
-		resume: sol.Play,
+		sounds:  filepath.Join(ac.sounds, "alarm"),
+		play:    spk.Play,
+		flush:   spk.Flush,
+		hold:    out.hold,
+		volume:  vol.Volume,
+		playing: src.Playing,
+		pause:   src.Pause,
+		resume:  src.Play,
 		music: func(ctx context.Context, ring alarms.Ring) error {
 			p := tools.PlayMusic{S: sp, Radio: sol.PlayRadio, Shuffle: sol.SetShuffle}
 			if ring.Item != nil {
@@ -213,7 +220,7 @@ func cmdRun(args []string) error {
 			}
 			return nil
 		}
-		a := buildAssistant(ctx, ac, key, judgeModel, model, settings, wakeWords, opt.Actuator, sol, sp, spk, alm, vol, out, ledSend)
+		a := buildAssistant(ctx, ac, key, judgeModel, model, settings, wakeWords, opt.Actuator, sol, sp, spk, alm, vol, out.duck, src.Duck, ledSend)
 		rng.hush = a.session.Hush
 		opt.Assistant = a.session
 		opt.LiveModel = ac.liveModel
@@ -287,10 +294,10 @@ func loadStockWake(dir string) ([]daemon.WakeModel, string) {
 	return out, msg
 }
 
-// actuator sends transport commands to Soloist and volume steps to the
-// unified volume.
+// actuator sends transport commands to the current music source and volume
+// steps to the unified volume.
 type actuator struct {
-	*soloist.Client
+	*sources
 	vol *volume.Sync
 }
 

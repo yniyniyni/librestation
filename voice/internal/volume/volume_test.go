@@ -2,6 +2,7 @@ package volume
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -417,5 +418,61 @@ func TestResumeCallsResumed(t *testing.T) {
 	}
 	if sets := f.got(); !equal(sets, []int{28}) {
 		t.Fatalf("Soloist sets = %v, want only the start value", sets)
+	}
+}
+
+// The phone's slider sets the volume outright, like Spotify's but sent on.
+func TestSetAbsolute(t *testing.T) {
+	s, f, path := newSync(t, "15")
+	var out []int
+	s.Out = func(v int) { out = append(out, v) }
+	if err := s.Set(40); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.got(); !equal(got, []int{15, 40}) {
+		t.Fatalf("sets = %v, want [15 40]", got)
+	}
+	if !equal(out, []int{40}) {
+		t.Errorf("out = %v, want [40]", out)
+	}
+	if got := saved(t, path); got != "40" {
+		t.Errorf("saved %q", got)
+	}
+	s.OnEvent(vol(40)) // our echo: no output
+	if !equal(out, []int{40}) {
+		t.Errorf("out after echo = %v", out)
+	}
+	// The same value again is not sent, but still shown.
+	if err := s.Set(40); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.got(); len(got) != 2 {
+		t.Errorf("sets = %v", got)
+	}
+	if !equal(out, []int{40, 40}) {
+		t.Errorf("out = %v", out)
+	}
+}
+
+func TestSetClamps(t *testing.T) {
+	s, f, _ := newSync(t, "15")
+	s.Set(140)
+	s.Set(-5)
+	if got := f.got(); !equal(got, []int{15, 100, 0}) {
+		t.Fatalf("sets = %v, want [15 100 0]", got)
+	}
+	if s.Volume() != 0 {
+		t.Errorf("volume %d", s.Volume())
+	}
+}
+
+func TestSetFailsWhileSoloistIsDown(t *testing.T) {
+	s, f, _ := newSync(t, "15")
+	f.err = errors.New("down")
+	if err := s.Set(40); err == nil {
+		t.Fatal("no error")
+	}
+	if s.Volume() != 15 {
+		t.Errorf("volume %d", s.Volume())
 	}
 }

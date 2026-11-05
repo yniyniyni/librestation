@@ -202,3 +202,30 @@ func TestAmpWatchKeepsHold(t *testing.T) {
 		t.Errorf("watching volume %d", w.volume)
 	}
 }
+
+// Review Focus 5: the phone's slider during a ring moves only the volume the
+// ring gives back, not the ring's loudness.
+func TestPhoneVolumeDuringRingKeepsHold(t *testing.T) {
+	o := newOutput(nil, "")
+	vol := volume.New(nopSetter{}, filepath.Join(t.TempDir(), "volume"))
+	vol.Out = o.set
+	if err := vol.Set(40); err != nil {
+		t.Fatal(err)
+	}
+	o.wanted()
+	o.hold(10)
+	if err := vol.Set(80); err != nil { // bt.Manager.OnVolume
+		t.Fatal(err)
+	}
+	if v, _ := o.wanted(); v != 10 {
+		t.Fatalf("during the ring: wanted %d, want the held 10", v)
+	}
+	o.hold(-1)
+	if v, _ := o.wanted(); v != 80 {
+		t.Errorf("after the ring: wanted %d, want the phone's 80", v)
+	}
+}
+
+type nopSetter struct{}
+
+func (nopSetter) SetVolume(int) error { return nil }
