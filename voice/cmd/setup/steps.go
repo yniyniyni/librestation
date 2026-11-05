@@ -95,6 +95,8 @@ func steps() []step {
 			ask: "Достать модели этих слов из прошивки колонки? Включаются в панели, в разделе «Слова»"},
 		{name: "Мелодии будильника", optional: true, check: checkAlarmSounds, fix: fixAlarmSounds,
 			ask: "Достать мелодии будильника и таймера из прошивки колонки? Без них звенит простой встроенный сигнал."},
+		{name: "Звуки Bluetooth", optional: true, check: checkBTSounds, fix: fixBTSounds,
+			ask: "Достать звуки включения и выключения Bluetooth из прошивки колонки? Без них Bluetooth включается молча."},
 		{name: "Яндекс: лишние приложения удалены", optional: true, check: checkYandexApps, fix: fixYandexApps,
 			ask: "Удалить их? Проверено на Станции Макс: звук, сеть и команды работают; обратимо: " + restoreApp},
 		{name: "Старые файлы прежних версий", optional: true, check: checkLeftovers, fix: fixLeftovers,
@@ -196,11 +198,15 @@ func checkSpace(e *env) (bool, string, error) {
 	return true, fmt.Sprintf("свободно %d МБ", mb), nil
 }
 
+// btApp is the event app deploy.sh installs; Bluetooth's events come from it.
+const btApp = "org.librestation.bt"
+
 func checkDeployed(e *env) (bool, string, error) {
 	ok, err := e.d.RootOK(strings.Join([]string{
 		"test -x " + voiceDir + "/voiced", "test -x " + voiceDir + "/ledd", "test -s " + voiceDir + "/mic.dex",
 		"test -x " + soloistDir + "/aaudio_pipe", "test -s " + soloistDir + "/soloist-service.sh",
-		"test -s " + soloistDir + "/setup-rootfs.sh"}, "\n"))
+		"test -s " + soloistDir + "/setup-rootfs.sh", "test -s " + voiceDir + "/btctl.sh",
+		"ls -d /data/app/" + btApp + "-* >/dev/null 2>&1"}, "\n"))
 	return ok, "", err
 }
 
@@ -678,6 +684,61 @@ chmod -R a+rX %[2]s
 		return err
 	} else if !ok {
 		return fmt.Errorf("в APK нет мелодий будильника — другая версия прошивки?")
+	}
+	return nil
+}
+
+// The Bluetooth sounds: the firmware's jingle (Opus, which Go cannot read, so
+// the helper decodes it to WAV on the speaker) and its spoken phrase (MP3).
+const (
+	btSoundDir    = voiceDir + "/sounds/bluetooth"
+	btSoundJingle = "assets/quark/sounds/common"
+	btSoundPhrase = "assets/quark/sounds/ru-RU"
+)
+
+// btSoundFiles are the ones voiced's btSay plays.
+var btSoundFiles = []string{
+	"bluetooth_turning_on_jingle.wav", "bluetooth_turning_off_jingle.wav",
+	"bluetooth_turning_on.mp3", "bluetooth_turning_off.mp3",
+}
+
+func checkBTSounds(e *env) (bool, string, error) {
+	var tests []string
+	for _, f := range btSoundFiles {
+		tests = append(tests, "test -s "+btSoundDir+"/"+f)
+	}
+	ok, err := e.d.RootOK(strings.Join(tests, "\n"))
+	return ok, "", err
+}
+
+func fixBTSounds(e *env) error {
+	have, err := e.d.RootOK("test -f " + ycmdAPK)
+	if err != nil {
+		return err
+	}
+	if !have {
+		return fmt.Errorf("в прошивке нет ServicesIosdk.apk — звуки Bluetooth недоступны")
+	}
+	// As fixYcmd: unzip's status says nothing on this busybox, the files do.
+	// The helper reads its commands on stdin, one decode per jingle.
+	script := fmt.Sprintf(`rm -rf %[1]s
+mkdir -p %[1]s %[2]s
+rc=0
+{ /vendor/xbin/busybox unzip -o %[3]s '%[4]s/bluetooth_turning_on_jingle.opus' '%[4]s/bluetooth_turning_off_jingle.opus' '%[5]s/bluetooth_turning_on.mp3' '%[5]s/bluetooth_turning_off.mp3' -d %[1]s || true; }
+mv %[1]s/%[5]s/bluetooth_turning_on.mp3 %[1]s/%[5]s/bluetooth_turning_off.mp3 %[2]s/ || rc=1
+for w in on off; do
+	echo "decode %[1]s/%[4]s/bluetooth_turning_${w}_jingle.opus %[2]s/bluetooth_turning_${w}_jingle.wav"
+done | sh %[6]s/btctl.sh 2>/dev/null || true
+rm -rf %[1]s
+chmod -R a+rX %[2]s
+[ $rc -eq 0 ]`, ycmdTmp, btSoundDir, ycmdAPK, btSoundJingle, btSoundPhrase, voiceDir)
+	if _, err := e.d.Root(script); err != nil {
+		return err
+	}
+	if ok, _, err := checkBTSounds(e); err != nil {
+		return err
+	} else if !ok {
+		return fmt.Errorf("звуки Bluetooth не получились — другая версия прошивки или нет btctl.sh (шаг «Программы проекта»)?")
 	}
 	return nil
 }

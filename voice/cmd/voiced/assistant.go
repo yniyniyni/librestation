@@ -53,7 +53,7 @@ type builtAssistant struct {
 func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel string, model func() string,
 	settings func() daemon.AssistantSettings, wakeWords func() []string,
 	act daemon.Actuator, sol *soloist.Client, sp *spotifyapi.Client, spk *speaker, alm *alarms.Manager, vol *volume.Sync,
-	duckGain, duckPhone func(float64), led func(proto.Event)) builtAssistant {
+	bluetooth tools.BluetoothState, duckGain, duckPhone func(float64), led func(proto.Event)) builtAssistant {
 	link := newSpotifyLink(sp.Linked)
 	go link.run(ctx, spotifyLinkEvery)
 	music := func(t agent.Tool) agent.Tool { return then(t, link.Refresh) }
@@ -72,6 +72,7 @@ func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel stri
 		Shuffle:     sol.SetShuffle,
 		Seek:        sol.Seek,
 		Alarms:      alm,
+		Bluetooth:   bluetooth,
 	})}
 
 	if err := os.MkdirAll(c.piperOut, 0o755); err != nil {

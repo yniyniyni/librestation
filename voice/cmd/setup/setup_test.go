@@ -608,3 +608,62 @@ func TestFixAlarmSoundsExtractsFromAPK(t *testing.T) {
 		}
 	}
 }
+
+func TestFixBTSoundsWithoutAPK(t *testing.T) {
+	e := &env{u: newUI(false), d: fakeDevice("__librestation_rc=1\n")}
+	err := fixBTSounds(e)
+	if err == nil || !strings.Contains(err.Error(), "нет ServicesIosdk.apk") {
+		t.Fatalf("err = %v", err)
+	}
+}
+
+func TestFixBTSoundsExtractsAndDecodes(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "scripts")
+	d := &adb.Device{Serial: "fake", Command: func(args ...string) *exec.Cmd {
+		return exec.Command("sh", "-c", "cat >>\"$1\"; printf '__librestation_rc=0\\n'", "sh", log)
+	}}
+	e := &env{u: newUI(false), d: d}
+	if err := fixBTSounds(e); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(log)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"'assets/quark/sounds/common/bluetooth_turning_on_jingle.opus'",
+		"'assets/quark/sounds/common/bluetooth_turning_off_jingle.opus'",
+		"'assets/quark/sounds/ru-RU/bluetooth_turning_on.mp3'",
+		"'assets/quark/sounds/ru-RU/bluetooth_turning_off.mp3'",
+		"mv " + ycmdTmp + "/assets/quark/sounds/ru-RU/bluetooth_turning_on.mp3 ",
+		"echo \"decode " + ycmdTmp + "/assets/quark/sounds/common/bluetooth_turning_${w}_jingle.opus " + btSoundDir + "/bluetooth_turning_${w}_jingle.wav\"",
+		"| sh " + voiceDir + "/btctl.sh",
+		"rm -rf " + ycmdTmp,
+		"test -s " + btSoundDir + "/bluetooth_turning_on_jingle.wav",
+		"test -s " + btSoundDir + "/bluetooth_turning_off_jingle.wav",
+		"test -s " + btSoundDir + "/bluetooth_turning_on.mp3",
+		"test -s " + btSoundDir + "/bluetooth_turning_off.mp3",
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("no %q in the scripts:\n%s", want, b)
+		}
+	}
+	if strings.Contains(string(b), "mv "+ycmdTmp+"/assets/quark/sounds/common/bluetooth_turning_on_jingle.opus") {
+		t.Error("the opus jingle is kept instead of decoded")
+	}
+}
+
+func TestFixBTSoundsReportsMissingFiles(t *testing.T) {
+	// The fix script runs, but the check after it finds no sounds: the fake
+	// keeps the last script written and fails the one that only tests files.
+	last := filepath.Join(t.TempDir(), "last")
+	d := &adb.Device{Serial: "fake", Command: func(args ...string) *exec.Cmd {
+		return exec.Command("sh", "-c", `s=$(cat); [ -n "$s" ] && printf '%s' "$s" >"$1"
+case "$(cat "$1")" in *unzip*|*"test -f"*) rc=0 ;; *"test -s"*) rc=1 ;; *) rc=0 ;; esac
+printf '__librestation_rc=%s\n' $rc`, "sh", last)
+	}}
+	e := &env{u: newUI(false), d: d}
+	if err := fixBTSounds(e); err == nil || !strings.Contains(err.Error(), "звуки Bluetooth не получились") {
+		t.Fatalf("err = %v", err)
+	}
+}
