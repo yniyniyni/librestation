@@ -155,7 +155,7 @@ func cmdRun(args []string) error {
 	opt.Actuator = actuator{src, vol}
 	// The phone's side; nil until Bluetooth is set up here.
 	var bm *bt.Manager
-	connectPhone(bm, src, vol)
+	connectPhone(bm, src, vol, nil)
 
 	// The speaker and Spotify serve alarms even with no assistant to talk to.
 	spk := newSpeaker(strings.Fields(ac.speakerCmd), func() { out.refresh(vol.Volume()) })

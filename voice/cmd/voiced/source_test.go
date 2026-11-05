@@ -159,7 +159,9 @@ func TestCommandsGoToLastSource(t *testing.T) {
 	}
 }
 
-func TestPhoneGoneFallsBackToSoloist(t *testing.T) {
+// A phone that stopped (but is still connected) stays the current source
+// until Spotify plays.
+func TestPausedPhoneStaysCurrent(t *testing.T) {
 	r := newSrcRig()
 	r.s.Phone(true)
 	r.s.Phone(false)
@@ -300,7 +302,8 @@ func TestSoloistOnlyPlaybackPassesThrough(t *testing.T) {
 	}
 }
 
-// The calls come from Soloist's, Bluetooth's and the daemon's goroutines.
+// The calls come from Soloist's, Bluetooth's and the daemon's goroutines; this
+// test is for -race.
 func TestSourcesConcurrent(t *testing.T) {
 	r := newSrcRig()
 	var wg sync.WaitGroup
@@ -332,12 +335,12 @@ func TestSourcesConcurrent(t *testing.T) {
 }
 
 func TestConnectPhone(t *testing.T) {
-	connectPhone(nil, nil, nil) // no Bluetooth: nothing to do
+	connectPhone(nil, nil, nil, nil) // no Bluetooth: nothing to do
 	r := newSrcRig()
 	f := &recSetter{}
 	vol := volume.New(f, filepath.Join(t.TempDir(), "volume"))
 	bm := bt.New(filepath.Join(t.TempDir(), "bt.json"), nil, time.Now)
-	connectPhone(bm, r.s, vol)
+	connectPhone(bm, r.s, vol, nil)
 	bm.OnPlaying("AA:BB", true)
 	if !r.s.Playing() || r.s.current() != fromPhone {
 		t.Error("the phone's playback did not reach sources")
@@ -371,6 +374,158 @@ func TestDuckedPhoneStillPlaysForTheDaemon(t *testing.T) {
 	r.s.Phone(false) // the user's pause
 	if got := r.lastPlayback(); got != "paused" {
 		t.Errorf("playback %q after the user paused", got)
+	}
+	r.settle(t)
+}
+
+// A voice «пауза» during an assistant turn over phone music must hold: the
+// end of the turn does not start the phone again.
+func TestPauseDuringDuckHolds(t *testing.T) {
+	r := newSrcRig()
+	r.s.Phone(true)
+	r.s.Duck(0.2)
+	r.s.Phone(false)
+	if err := r.s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	r.s.Duck(1) // the turn ends, or Hush (it ducks to 1 the same way)
+	r.settle(t)
+	if got := r.gotKeys(); !reflect.DeepEqual(got, []int{keyPause, keyPause}) {
+		t.Errorf("keys %v, want [127 127]: no 126 after the user's pause", got)
+	}
+	if got := r.lastPlayback(); got != "paused" {
+		t.Errorf("playback %q after the user's pause", got)
+	}
+	// Next during the turn also ends our pause: no 126 after it.
+	r = newSrcRig()
+	r.s.Phone(true)
+	r.s.Duck(0.2)
+	r.s.Phone(false)
+	r.s.Next()
+	r.s.Duck(1)
+	r.settle(t)
+	if got := r.gotKeys(); !reflect.DeepEqual(got, []int{keyPause, keyNext}) {
+		t.Errorf("keys %v, want [127 87]", got)
+	}
+}
+
+// An alarm during an assistant turn over phone music: Hush resumes the phone
+// in the background, and the ring must see it as playing and pause it after.
+func TestPendingResumeCountsAsPlaying(t *testing.T) {
+	r := newSrcRig()
+	gate := make(chan struct{})
+	inner := r.s.keys
+	r.s.keys = func(code int) error {
+		err := inner(code) // recorded on entry
+		if code == keyPlay {
+			<-gate
+		}
+		return err
+	}
+	r.s.Phone(true)
+	r.s.Duck(0.2)
+	r.s.Phone(false)
+	r.s.Duck(1) // 126 queued and held at the gate
+	if !r.s.Playing() {
+		t.Fatal("Playing() false with a resume on its way")
+	}
+	if got := r.lastPlayback(); got != "playing" {
+		t.Errorf("playback %q", got)
+	}
+	done := make(chan error)
+	go func() { done <- r.s.Pause() }()
+	time.Sleep(30 * time.Millisecond)
+	if got := r.gotKeys(); !reflect.DeepEqual(got, []int{keyPause, keyPlay}) {
+		t.Fatalf("keys %v before the 126 finished: the pause overtook it", got)
+	}
+	close(gate)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if got := r.gotKeys(); !reflect.DeepEqual(got, []int{keyPause, keyPlay, keyPause}) {
+		t.Errorf("keys %v, want [127 126 127]", got)
+	}
+	if r.s.Playing() {
+		t.Error("still playing after the pause")
+	}
+	r.settle(t)
+}
+
+// Commands still return the source's error.
+func TestCommandErrors(t *testing.T) {
+	r := newSrcRig()
+	r.s.keys = func(int) error { return fmt.Errorf("no input") }
+	r.s.Phone(true)
+	if err := r.s.Next(); err == nil {
+		t.Error("no error from the phone")
+	}
+	r.settle(t)
+}
+
+// A pending resume the phone never answers runs out.
+func TestPendingResumeRunsOut(t *testing.T) {
+	defer func(d time.Duration) { resumeWait = d }(resumeWait)
+	resumeWait = 20 * time.Millisecond
+	r := newSrcRig()
+	r.s.Phone(true)
+	r.s.Duck(0.2)
+	r.s.Phone(false)
+	r.s.Duck(1)
+	time.Sleep(60 * time.Millisecond)
+	if r.s.Playing() {
+		t.Error("still playing")
+	}
+	if got := r.lastPlayback(); got != "paused" {
+		t.Errorf("playback %q", got)
+	}
+	r.settle(t)
+}
+
+func TestPhoneGoneBackToSoloist(t *testing.T) {
+	r := newSrcRig()
+	r.s.Phone(true)
+	r.s.Duck(0.2) // ducked when it went away
+	r.s.PhoneGone()
+	if got := r.lastPlayback(); got != "paused" {
+		t.Errorf("playback %q after the phone went away", got)
+	}
+	r.s.Duck(1)
+	r.s.Next()
+	r.settle(t)
+	if got := r.gotKeys(); !reflect.DeepEqual(got, []int{keyPause}) {
+		t.Errorf("keys %v, want only the duck's 127", got)
+	}
+	if got := r.sol.got(); !reflect.DeepEqual(got, []string{"next"}) {
+		t.Errorf("soloist got %v, want [next]", got)
+	}
+}
+
+type nopCtl struct{}
+
+func (nopCtl) Do(string) (bt.Reply, error) { return bt.Reply{}, nil }
+
+// The Manager's disconnect reaches sources through connectPhone, and the
+// panel's OnChange still runs.
+func TestConnectPhoneDisconnect(t *testing.T) {
+	r := newSrcRig()
+	vol := volume.New(&recSetter{}, filepath.Join(t.TempDir(), "volume"))
+	bm := bt.New(filepath.Join(t.TempDir(), "bt.json"), nopCtl{}, time.Now)
+	var changes int
+	connectPhone(bm, r.s, vol, func() { changes++ })
+	bm.Event(bt.Event{E: "a2dp", Addr: "AA:BB:CC:DD:EE:FF", Name: "Pixel 8", State: "connected"})
+	bm.OnPlaying("AA:BB:CC:DD:EE:FF", true)
+	if r.s.current() != fromPhone {
+		t.Fatal("phone not current")
+	}
+	bm.Event(bt.Event{E: "a2dp", Addr: "AA:BB:CC:DD:EE:FF", State: "disconnected"})
+	if r.s.current() != fromSoloist {
+		t.Error("commands still go to a phone that went away")
+	}
+	if r.s.Playing() || r.lastPlayback() == "playing" {
+		t.Errorf("playing after the disconnect: %q", r.lastPlayback())
+	}
+	if changes == 0 {
+		t.Error("the panel's OnChange was not called")
 	}
 	r.settle(t)
 }

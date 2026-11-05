@@ -5,6 +5,7 @@ import (
 	"os/exec"
 	"strconv"
 	"sync"
+	"time"
 
 	"voice/internal/bt"
 	"voice/internal/volume"
@@ -34,11 +35,16 @@ const (
 	fromPhone
 )
 
+// resumeWait is how long a resume sent to the phone counts as playing while
+// the phone has not answered it.
+var resumeWait = 5 * time.Second
+
 // sources keeps one music source at a time: Spotify through Soloist, or the
 // phone over Bluetooth. Whichever starts playing pauses the other; the
 // transport commands go to the one that played last (Soloist until the phone
-// has played). Its methods are safe for concurrent use: it is called from
-// Soloist's event goroutine, Bluetooth's and the daemon's.
+// has played, and again once it has gone). Its methods are safe for concurrent
+// use: it is called from Soloist's event goroutine, Bluetooth's and the
+// daemon's.
 type sources struct {
 	sol  soloistCtl
 	keys func(code int) error // a media key to the phone
@@ -54,11 +60,16 @@ type sources struct {
 	last      source // where the commands go
 	lastSaid  source // the last source to report, for the combined status
 	ducked    bool   // the phone is paused for the assistant, by us
+	resuming  int    // >0: the duck's resume is on its way to the phone (its number)
+	resumes   int
 	queue     []func()
 	draining  bool
 }
 
 func (s *sources) solPlaying() bool { return s.solStatus == "playing" }
+
+// phoneOnLocked: the phone plays, or will again as soon as our resume lands.
+func (s *sources) phoneOnLocked() bool { return s.phone || s.resuming > 0 }
 
 // Soloist takes a Soloist playback status: playing, paused, stopped;
 // buffering (track changes, seeks) and anything else change nothing.
@@ -75,20 +86,23 @@ func (s *sources) Soloist(status string) {
 	s.lastSaid = fromSoloist
 	if started {
 		s.last = fromSoloist
-		s.ducked = false // Spotify took over: the phone stays paused
-		if s.phone {
+		pause := s.phoneOnLocked()
+		s.ducked, s.resuming = false, 0 // Spotify took over: the phone stays paused
+		if pause {
 			s.goLocked(func() { s.key(keyPause) })
 		}
 	}
 	s.reportLocked()
 }
 
-// Phone takes the phone's playback (bt.Manager.OnPlaying).
+// Phone takes the phone's playback (bt.Manager.OnPlaying). Any report answers
+// a resume on its way.
 func (s *sources) Phone(playing bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	started := playing && !s.phone
 	s.phone = playing
+	s.resuming = 0
 	s.lastSaid = fromPhone
 	if started {
 		s.last = fromPhone
@@ -103,13 +117,26 @@ func (s *sources) Phone(playing bool) {
 	s.reportLocked()
 }
 
+// PhoneGone takes the phone going away (no device connected): the commands go
+// to Spotify again and nothing of the phone is left to resume.
+func (s *sources) PhoneGone() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last != fromPhone && !s.phone && !s.ducked && s.resuming == 0 {
+		return
+	}
+	s.last = fromSoloist
+	s.phone, s.ducked, s.resuming = false, false, 0
+	s.reportLocked()
+}
+
 func (s *sources) reportLocked() {
 	if s.onPlayback == nil {
 		return
 	}
 	st := s.solStatus
 	switch {
-	case s.phone || s.ducked || s.solPlaying():
+	case s.phoneOnLocked() || s.ducked || s.solPlaying():
 		st = "playing"
 	case s.lastSaid == fromPhone:
 		st = "paused"
@@ -117,11 +144,12 @@ func (s *sources) reportLocked() {
 	s.onPlayback(st)
 }
 
-// Playing tells whether either source plays.
+// Playing tells whether either source plays; a resume on its way to the phone
+// counts.
 func (s *sources) Playing() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.phone || s.solPlaying()
+	return s.phoneOnLocked() || s.solPlaying()
 }
 
 func (s *sources) current() source {
@@ -136,11 +164,23 @@ func (s *sources) Play() error  { return s.command(keyPlay, s.sol.Play) }
 func (s *sources) Next() error  { return s.command(keyNext, s.sol.Next) }
 func (s *sources) Prev() error  { return s.command(keyPrev, s.sol.Prev) }
 
+// command runs after what is queued before it, so it cannot overtake a key
+// sent in the background, and returns its error. A command to the phone is the
+// user's: it ends our duck pause, and Duck(1) will not undo it.
 func (s *sources) command(code int, sol func() error) error {
-	if s.current() == fromPhone {
-		return s.keys(code)
+	done := make(chan error, 1)
+	s.mu.Lock()
+	if s.last == fromPhone {
+		if s.ducked || s.resuming > 0 {
+			s.ducked, s.resuming = false, 0
+			s.reportLocked()
+		}
+		s.goLocked(func() { done <- s.keys(code) })
+	} else {
+		s.goLocked(func() { done <- sol() })
 	}
-	return sol()
+	s.mu.Unlock()
+	return <-done
 }
 
 // Duck pauses a playing phone while the assistant listens or speaks (f < 1)
@@ -151,11 +191,28 @@ func (s *sources) Duck(f float64) {
 	defer s.mu.Unlock()
 	switch {
 	case f < 1 && s.phone && !s.ducked:
-		s.ducked = true
+		s.ducked, s.resuming = true, 0
 		s.goLocked(func() { s.key(keyPause) })
 	case f >= 1 && s.ducked:
 		s.ducked = false
+		s.resumes++
+		n := s.resumes
+		s.resuming = n
 		s.goLocked(func() { s.key(keyPlay) })
+		time.AfterFunc(resumeWait, func() { s.resumeRanOut(n) })
+	default:
+		return
+	}
+	s.reportLocked()
+}
+
+// resumeRanOut ends resume n if the phone never answered it.
+func (s *sources) resumeRanOut(n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.resuming == n {
+		s.resuming = 0
+		s.reportLocked()
 	}
 }
 
@@ -209,9 +266,12 @@ func inputKey(code int) error {
 	return err
 }
 
-// connectPhone feeds the phone's playback and volume from bm into src and vol;
-// a nil bm (no Bluetooth) leaves src with Soloist alone.
-func connectPhone(bm *bt.Manager, src *sources, vol *volume.Sync) {
+// connectPhone feeds bm into src and vol: the phone's playback, its volume,
+// and its going away (no device connected left). It sets bm's OnPlaying,
+// OnVolume and OnChange; onChange (may be nil) is the rest of OnChange, the
+// panel's, and runs after the check. Set no OnChange of your own after this:
+// pass it here. A nil bm (no Bluetooth) leaves src with Soloist alone.
+func connectPhone(bm *bt.Manager, src *sources, vol *volume.Sync, onChange func()) {
 	if bm == nil {
 		return
 	}
@@ -221,4 +281,21 @@ func connectPhone(bm *bt.Manager, src *sources, vol *volume.Sync) {
 			log.Printf("volume from the phone: %v", err)
 		}
 	}
+	bm.OnChange = func() {
+		if !anyConnected(bm.State().Devices) {
+			src.PhoneGone()
+		}
+		if onChange != nil {
+			onChange()
+		}
+	}
+}
+
+func anyConnected(ds []bt.Device) bool {
+	for _, d := range ds {
+		if d.Connected {
+			return true
+		}
+	}
+	return false
 }
