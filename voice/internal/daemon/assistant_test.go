@@ -375,7 +375,7 @@ func TestQuickViewWithoutModel(t *testing.T) {
 		}
 		ids = append(ids, g.ID)
 	}
-	if strings.Join(ids, ",") != "pause,next,prev,volume,play" {
+	if strings.Join(ids, ",") != "pause,next,prev,volume,play,bluetooth" {
 		t.Fatalf("groups %v", ids)
 	}
 	if q.Groups[0].Words != "стоп, хватит, пауза" {

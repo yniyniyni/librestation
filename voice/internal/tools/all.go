@@ -27,6 +27,8 @@ type Deps struct {
 	Shuffle func(ctx context.Context, on bool) error
 	Seek    func(position time.Duration, relative bool) error
 	Alarms  *alarms.Manager
+	// Bluetooth is bt.Manager; nil = the tool answers that Bluetooth is unavailable.
+	Bluetooth BluetoothState
 }
 
 // All is the one list of the assistant's tools.
@@ -48,5 +50,6 @@ func All(d Deps) []agent.Tool {
 		}},
 		TimerTool{M: d.Alarms},
 		AlarmsList{M: d.Alarms},
+		Bluetooth{B: d.Bluetooth},
 	}
 }

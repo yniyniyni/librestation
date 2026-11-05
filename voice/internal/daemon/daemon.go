@@ -40,6 +40,9 @@ type Options struct {
 	Ring RingControl
 	// Alarms is what the panel sets and shows; nil = none.
 	Alarms AlarmsControl
+	// Bluetooth runs the "включи блютуз" / "выключи блютуз" quick commands;
+	// nil = they do nothing.
+	Bluetooth BluetoothControl
 	// FindMusic chooses an alarm's music when it is set; nil = searched at the ring.
 	FindMusic func(ctx context.Context, query, kind string) (alarms.Music, error)
 	// Assistant runs the "assistant" word action and gets every audio block;
@@ -79,6 +82,25 @@ type Options struct {
 type WakeModel struct {
 	ID, Name string
 	Model    *ycmd.Model
+}
+
+// BluetoothControl is bt.Manager as the quick commands use it.
+type BluetoothControl interface {
+	TurnOn(visible bool) error
+	TurnOff() error
+}
+
+// runBluetooth runs a bt_on or bt_off action; never under d.mu.
+func (d *Daemon) runBluetooth(action string) error {
+	b := d.opt.Bluetooth
+	if b == nil {
+		d.btOnce.Do(func() { log.Printf("bluetooth command: Bluetooth is not set up, ignored") })
+		return nil
+	}
+	if action == "bt_on" {
+		return b.TurnOn(true)
+	}
+	return b.TurnOff()
 }
 
 // RingControl is the ring as the words see it. Both calls run on the audio
@@ -289,6 +311,7 @@ type Daemon struct {
 
 	now        func() time.Time // injectable clock
 	lastAction map[string]time.Time
+	btOnce     sync.Once // logs a Bluetooth command without Bluetooth once
 
 	enrollIdle    time.Duration // abandon an enrollment after this long without API calls
 	enrollTimer   *time.Timer
@@ -688,6 +711,8 @@ func (d *Daemon) actLocked(h *Hit, action string) {
 		var err error
 		if action == "hush" {
 			asst.Hush() // takes its own locks: never under d.mu
+		} else if action == "bt_on" || action == "bt_off" {
+			err = d.runBluetooth(action)
 		} else {
 			err = runAction(act, action)
 		}

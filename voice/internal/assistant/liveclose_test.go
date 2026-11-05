@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"encoding/json"
 	"testing"
 	"time"
 
@@ -38,6 +39,9 @@ func TestCloseAfter(t *testing.T) {
 		{"info after action", turnSummary{Tools: ok("play_music", "get_time"), Reply: "Включаю."}, true, 0},
 		{"web_answer", turnSummary{Tools: ok("web_answer"), Reply: "Вот."}, false, dialogWindow},
 		{"now_playing", turnSummary{Tools: ok("now_playing"), Reply: "Играет Кино."}, false, dialogWindow},
+		{"bluetooth on", turnSummary{Tools: ok("bluetooth"), Reply: "Включила."}, true, 0},
+		{"bluetooth status", turnSummary{Tools: ok(bluetoothStatus), Reply: "Подключён Pixel."}, false, infoWindow},
+		{"bluetooth failed", turnSummary{Tools: []toolResult{{"bluetooth", false}}, Reply: "Не вышло."}, false, dialogWindow},
 		{"no tools", turnSummary{Reply: "Привет."}, false, dialogWindow},
 		{"empty turn", turnSummary{}, false, dialogWindow},
 	} {
@@ -70,6 +74,19 @@ func TestEveryToolClassified(t *testing.T) {
 	for _, name := range []string{"end_conversation", "no_request"} {
 		if !closingTools[name] {
 			t.Errorf("%s is not a closing tool", name)
+		}
+	}
+}
+
+func TestToolClassName(t *testing.T) {
+	for _, tc := range []struct{ name, args, want string }{
+		{"bluetooth", `{"action":"status"}`, bluetoothStatus},
+		{"bluetooth", `{"action":"on"}`, "bluetooth"},
+		{"bluetooth", ``, "bluetooth"},
+		{"alarm", `{"action":"status"}`, "alarm"},
+	} {
+		if got := toolClassName(tc.name, json.RawMessage(tc.args)); got != tc.want {
+			t.Errorf("%s %s: %q, want %q", tc.name, tc.args, got, tc.want)
 		}
 	}
 }
