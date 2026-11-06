@@ -1,9 +1,11 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"path/filepath"
 	"reflect"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -528,4 +530,34 @@ func TestConnectPhoneDisconnect(t *testing.T) {
 		t.Error("the panel's OnChange was not called")
 	}
 	r.settle(t)
+}
+
+type keyCtl struct {
+	cmds  []string
+	reply bt.Reply
+	err   error
+}
+
+func (k *keyCtl) Do(cmd string) (bt.Reply, error) {
+	k.cmds = append(k.cmds, cmd)
+	return k.reply, k.err
+}
+
+func TestHelperKeys(t *testing.T) {
+	c := &keyCtl{reply: bt.Reply{OK: true}}
+	keys := helperKeys(c)
+	if err := keys(127); err != nil {
+		t.Fatal(err)
+	}
+	if len(c.cmds) != 1 || c.cmds[0] != "key 127" {
+		t.Fatalf("sent %q, want [key 127]", c.cmds)
+	}
+	c.reply = bt.Reply{Error: "boom"}
+	if err := keys(87); err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("ok:false gave %v", err)
+	}
+	c.err = errors.New("down")
+	if err := keys(87); err == nil {
+		t.Fatal("helper error not returned")
+	}
 }

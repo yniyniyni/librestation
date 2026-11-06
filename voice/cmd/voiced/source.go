@@ -1,9 +1,8 @@
 package main
 
 import (
+	"fmt"
 	"log"
-	"os/exec"
-	"strconv"
 	"sync"
 	"time"
 
@@ -11,7 +10,7 @@ import (
 	"voice/internal/volume"
 )
 
-// Media key codes for `input keyevent`: what the Bluetooth stack sends on to
+// Media key codes (KeyEvent): what the Bluetooth stack sends on to
 // the phone as AVRCP commands.
 const (
 	keyPlay  = 126 // KEYCODE_MEDIA_PLAY
@@ -256,15 +255,23 @@ func (s *sources) idle() bool {
 	return !s.draining
 }
 
-// inputKey sends a media key through Android's input service; voiced runs as
-// root.
-func inputKey(code int) error {
-	out, err := exec.Command("input", "keyevent", strconv.Itoa(code)).CombinedOutput()
-	if err != nil && len(out) > 0 {
-		log.Printf("input keyevent %d: %s", code, out)
+// helperKeys sends media keys through the root Bluetooth helper, which has
+// the Java environment that a bare `input keyevent` lacks under mysudo.
+func helperKeys(c bt.Ctl) func(code int) error {
+	return func(code int) error {
+		r, err := c.Do(fmt.Sprintf("key %d", code))
+		if err != nil {
+			return err
+		}
+		if !r.OK {
+			return fmt.Errorf("media key %d: %s", code, r.Error)
+		}
+		return nil
 	}
-	return err
 }
+
+// noKeys is the keys seam when there is no helper (no Bluetooth).
+func noKeys(code int) error { return fmt.Errorf("media key %d: no Bluetooth helper", code) }
 
 // connectPhone feeds bm into src and vol: the phone's playback, its volume,
 // and its going away (no device connected left). It sets bm's OnPlaying,

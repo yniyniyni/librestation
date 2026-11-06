@@ -128,7 +128,7 @@ func cmdRun(args []string) error {
 	var dmn atomic.Pointer[daemon.Daemon]
 	// One music source at a time: Spotify through Soloist or the phone over
 	// Bluetooth; the daemon sees the playback of both.
-	src := &sources{keys: inputKey, onPlayback: func(status string) {
+	src := &sources{keys: noKeys, onPlayback: func(status string) {
 		if d := dmn.Load(); d != nil {
 			d.ObservePlayback(status)
 		}
@@ -169,6 +169,7 @@ func cmdRun(args []string) error {
 	} else {
 		helper := bt.NewHelper(strings.Fields(btCmd))
 		defer helper.Close()
+		src.keys = helperKeys(helper)
 		bm := bt.New(filepath.Join(opt.DataDir, "bluetooth.json"), helper, time.Now)
 		say := newBTSay(ac.sounds, spk)
 		defer say.Close()
