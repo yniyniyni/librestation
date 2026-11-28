@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The speaker serves plain HTTP on the local network (docs/api.md) and is reached by IP,
+     which domain-config cannot name, so cleartext is allowed app-wide. -->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+</network-security-config>

@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The speaker's light ring with the screen dot in the middle. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:strokeColor="#C9B8FF"
+        android:strokeWidth="7"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000"
+        android:pathData="M54,32a22,22 0 1,1 -0.01,0" />
+    <path
+        android:fillColor="#FFB4A8"
+        android:pathData="M54,46a8,8 0 1,1 -0.01,0z" />
+</vector>
