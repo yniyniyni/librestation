@@ -2,10 +2,10 @@ package org.librestation.app.ui
 
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +20,6 @@ import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material.icons.filled.VolumeDown
 import androidx.compose.material.icons.filled.VolumeUp
-import androidx.compose.material3.ButtonGroup
 import androidx.compose.material3.ButtonGroupDefaults
 import androidx.compose.material3.CircularWavyProgressIndicator
 import androidx.compose.material3.FilledIconButton
@@ -33,7 +32,6 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -183,52 +181,38 @@ private fun VolumeRing(volume: Int?, assistant: String?, level: Double, audioOk:
 
 @Composable
 private fun PlayerControls(playing: Boolean, hasVolume: Boolean, onVolume: (Int) -> Unit, onPlayer: (String) -> Unit) {
-    ButtonGroup(
-        overflowIndicator = {},
+    Row(
         horizontalArrangement = Arrangement.spacedBy(ButtonGroupDefaults.ConnectedSpaceBetween * 4, Alignment.CenterHorizontally),
+        verticalAlignment = Alignment.CenterVertically,
         modifier = Modifier.fillMaxWidth(),
     ) {
-        if (hasVolume) item(Icons.Filled.VolumeDown, "Тише") { onVolume(-5) }
-        item(Icons.Filled.SkipPrevious, "Предыдущий трек") { onPlayer("prev") }
-        customItem(
-            buttonGroupContent = {
-                val source = remember { MutableInteractionSource() }
-                FilledIconButton(
-                    onClick = { onPlayer(if (playing) "pause" else "play") },
-                    shapes = IconButtonDefaults.shapes(),
-                    interactionSource = source,
-                    modifier = Modifier.size(IconButtonDefaults.largeContainerSize(IconButtonDefaults.IconButtonWidthOption.Wide))
-                        .animateWidth(source),
-                ) {
-                    Icon(
-                        if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
-                        if (playing) "Пауза" else "Продолжить",
-                        Modifier.size(IconButtonDefaults.largeIconSize),
-                    )
-                }
-            },
-            menuContent = {},
-        )
-        item(Icons.Filled.SkipNext, "Следующий трек") { onPlayer("next") }
-        if (hasVolume) item(Icons.Filled.VolumeUp, "Громче") { onVolume(5) }
+        if (hasVolume) PlayerControlButton(Icons.Filled.VolumeDown, "Тише") { onVolume(-5) }
+        PlayerControlButton(Icons.Filled.SkipPrevious, "Предыдущий трек") { onPlayer("prev") }
+        FilledIconButton(
+            onClick = { onPlayer(if (playing) "pause" else "play") },
+            shapes = IconButtonDefaults.shapes(),
+            modifier = Modifier.size(IconButtonDefaults.largeContainerSize(IconButtonDefaults.IconButtonWidthOption.Wide)),
+        ) {
+            Icon(
+                if (playing) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (playing) "Пауза" else "Продолжить",
+                Modifier.size(IconButtonDefaults.largeIconSize),
+            )
+        }
+        PlayerControlButton(Icons.Filled.SkipNext, "Следующий трек") { onPlayer("next") }
+        if (hasVolume) PlayerControlButton(Icons.Filled.VolumeUp, "Громче") { onVolume(5) }
     }
 }
 
-private fun androidx.compose.material3.ButtonGroupScope.item(
+@Composable
+private fun PlayerControlButton(
     icon: ImageVector,
     label: String,
     onClick: () -> Unit,
 ) {
-    customItem(
-        buttonGroupContent = {
-            val source = remember { MutableInteractionSource() }
-            FilledTonalIconButton(
-                onClick = onClick,
-                shapes = IconButtonDefaults.shapes(),
-                interactionSource = source,
-                modifier = Modifier.size(IconButtonDefaults.mediumContainerSize()).animateWidth(source),
-            ) { Icon(icon, label) }
-        },
-        menuContent = {},
-    )
+    FilledTonalIconButton(
+        onClick = onClick,
+        shapes = IconButtonDefaults.shapes(),
+        modifier = Modifier.size(IconButtonDefaults.mediumContainerSize()),
+    ) { Icon(icon, label) }
 }
