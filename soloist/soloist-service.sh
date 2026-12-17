@@ -65,6 +65,19 @@ supervise aaudio_pipe sh -c "exec $S/aaudio_pipe 44100 $S/gain <> $FIFO" &
 supervise pulseaudio sh $S/chroot.sh pulseaudio -n -F /etc/pulse/soloist.pa \
     --exit-idle-time=-1 --daemonize=no --log-target=stderr --log-level=error &
 
+# AirPlay 2 (when installed by ./setup): its own FIFO/gain, plus D-Bus, Avahi, and NQPTP
+if [ -x $R/opt/airplay/shairport-sync ]; then
+    AP_FIFO=$R/tmp/airplay-out.fifo
+    [ -p $AP_FIFO ] || { rm -f $AP_FIFO; mkfifo $AP_FIFO; }
+    [ -s $S/airplay-gain ] || echo 1 > $S/airplay-gain
+    mkdir -p $R/run/dbus $R/run/avahi-daemon
+    rm -f $R/run/dbus/pid $R/run/dbus/system_bus_socket $R/run/avahi-daemon/pid
+    supervise aaudio_pipe_ap sh -c "exec $S/aaudio_pipe 44100 $S/airplay-gain <> $AP_FIFO" &
+    supervise dbus sh $S/chroot.sh dbus-daemon --system --nofork --nopidfile &
+    supervise avahi sh -c "sleep 2; exec sh $S/chroot.sh avahi-daemon --no-drop-root --no-rlimits" &
+    supervise nqptp sh $S/chroot.sh /opt/airplay/nqptp &
+fi
+
 # Spotify's login hosts are blocked from this network, so Soloist goes through a local
 # Xray proxy when $S/xray.json exists (socks on 127.0.0.1:1080, http on 127.0.0.1:1081);
 # ./setup installs it or records that the proxy lives on the router
@@ -107,6 +120,6 @@ fi
 # LED daemon: clock, volume ring and carousel on the front panel
 supervise ledd $V/ledd -assets $V/assets -data $V/data -sock $V/ledd.sock &
 # voiced reaches Gemini through the same proxy (env runs it as is without one)
-supervise voiced env $PROXY_ENV $V/voiced run -data $V/data -mic-cmd "sh $V/mic.sh" -gain-file $S/gain -led-sock $V/ledd.sock -ledd http://127.0.0.1:8781 -spotify-device "$NAME" &
+supervise voiced env $PROXY_ENV $V/voiced run -data $V/data -mic-cmd "sh $V/mic.sh" -gain-file $S/gain -airplay-gain-file $S/airplay-gain -led-sock $V/ledd.sock -ledd http://127.0.0.1:8781 -spotify-device "$NAME" &
 
 wait
