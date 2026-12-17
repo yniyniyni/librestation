@@ -118,6 +118,11 @@ fun SettingsScreen(vm: StationViewModel, s: StationState, onSwitch: () -> Unit) 
             item(key = "bt") { BluetoothGroup(vm, bt) }
         }
 
+        s.airplay?.let { ap ->
+            section("AirPlay")
+            item(key = "airplay") { AirPlayGroup(vm, ap) }
+        }
+
         section("Проверка срабатываний")
         item(key = "judge") {
             val j = s.judge
@@ -245,6 +250,37 @@ private fun BluetoothGroup(vm: StationViewModel, bt: Bluetooth) {
                     tint = if (d.connected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 IconButton(onClick = { vm.bluetoothForget(d.addr) }) { Icon(Icons.Outlined.Delete, "Забыть ${d.name}") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AirPlayGroup(vm: StationViewModel, ap: org.librestation.app.net.AirPlay) {
+    Group {
+        if (ap.error.isNotBlank()) GroupItem { Text(ap.error, color = MaterialTheme.colorScheme.error) }
+        SwitchRow("AirPlay 2", ap.on, vm::airplayOn, note = "приём звука с iPhone, iPad и Mac")
+        if (ap.on) TextSetting("Имя", ap.name, "LibreStation") { vm.airplayName(it) }
+        val statusText = when {
+            ap.active -> listOf(
+                ap.client.ifBlank { "Подключён" },
+                if (ap.playing) "играет" else "пауза",
+                ap.track,
+            ).filter { it.isNotBlank() }.joinToString(" · ")
+            ap.on -> "Не подключён"
+            else -> "Выключен"
+        }
+        FieldRow(
+            "Сессия",
+            note = statusText,
+            noteColor = if (ap.active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+        ) {
+            FilledTonalButton(
+                onClick = vm::airplayDisconnect,
+                enabled = ap.active,
+                shapes = ButtonDefaults.shapes(),
+            ) {
+                Text("Отключить")
             }
         }
     }

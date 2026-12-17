@@ -85,6 +85,11 @@ class StationApi(base: String, client: OkHttpClient = defaultClient) {
     suspend fun bluetoothVisible(): Bluetooth = send("POST", "bluetooth/visible")
     suspend fun bluetoothForget(addr: String): Bluetooth = send("DELETE", "bluetooth/devices/$addr")
 
+    // AirPlay
+    suspend fun airplayOn(on: Boolean): AirPlay = send("PATCH", "airplay", body { put("on", on) })
+    suspend fun airplayName(name: String): AirPlay = send("PATCH", "airplay", body { put("name", name) })
+    suspend fun airplayDisconnect(): AirPlay = send("POST", "airplay/disconnect")
+
     // Hits
     fun hitAudioUrl(id: Int) = url("hits/$id/audio")
     suspend fun verdict(id: Int, verdict: String) = sendUnit("PUT", "hits/$id/verdict", body { put("verdict", verdict) })

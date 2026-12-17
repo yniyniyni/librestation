@@ -75,5 +75,29 @@ class StationApiTest {
         assertEquals("/api/v1/player/next", req.url.encodedPath)
     }
 
+    @Test fun airplayPatchAndDisconnect() = runBlocking {
+        server.enqueue(MockResponse.Builder().body("""{"on":false,"name":"LibreStation"}""").build())
+        server.enqueue(MockResponse.Builder().body("""{"on":true,"name":"Кухня"}""").build())
+        server.enqueue(MockResponse.Builder().body("""{"on":true,"name":"Кухня","active":false}""").build())
+
+        val off = api.airplayOn(false)
+        assertEquals(false, off.on)
+        val r1 = server.takeRequest()
+        assertEquals("PATCH", r1.method)
+        assertEquals("/api/v1/airplay", r1.url.encodedPath)
+        assertEquals("""{"on":false}""", r1.body?.utf8())
+
+        val renamed = api.airplayName("Кухня")
+        assertEquals("Кухня", renamed.name)
+        val r2 = server.takeRequest()
+        assertEquals("""{"name":"Кухня"}""", r2.body?.utf8())
+
+        val disc = api.airplayDisconnect()
+        assertEquals(false, disc.active)
+        val r3 = server.takeRequest()
+        assertEquals("POST", r3.method)
+        assertEquals("/api/v1/airplay/disconnect", r3.url.encodedPath)
+    }
+
     @Suppress("unused") private suspend fun unused() = api.events(false).first()
 }
