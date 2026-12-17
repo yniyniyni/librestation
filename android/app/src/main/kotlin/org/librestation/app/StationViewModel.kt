@@ -231,6 +231,11 @@ class StationViewModel(app: Application) : AndroidViewModel(app) {
     fun bluetoothName(name: String) = act { bluetoothName(name); toast("Имя сохранено") }
     fun bluetoothForget(addr: String) = act { bluetoothForget(addr) }
 
+    // AirPlay
+    fun airplayOn(on: Boolean) = act { airplayOn(on) }
+    fun airplayName(name: String) = act { airplayName(name); toast("Имя сохранено") }
+    fun airplayDisconnect() = act { airplayDisconnect() }
+
     // Hits
     fun verdict(id: Int, verdict: String) = act { verdict(id, verdict) }
     fun rejudge(id: Int) = act { rejudge(id); toast("Отправлено на проверку") }

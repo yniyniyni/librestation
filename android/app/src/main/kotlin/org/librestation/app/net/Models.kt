@@ -35,6 +35,7 @@ data class StationState(
     val quick: Quick = Quick(),
     @SerialName("stock_wake") val stockWake: StockWake = StockWake(),
     val bluetooth: Bluetooth? = null,
+    val airplay: AirPlay? = null,
 )
 
 @Serializable
@@ -222,6 +223,17 @@ data class BtDevice(
     val name: String = "",
     val connected: Boolean = false,
     val playing: Boolean = false,
+)
+
+@Serializable
+data class AirPlay(
+    val on: Boolean = false,
+    val name: String = "",
+    val active: Boolean = false,
+    val playing: Boolean = false,
+    val client: String = "",
+    val track: String = "",
+    val error: String = "",
 )
 
 @Serializable

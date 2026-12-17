@@ -73,4 +73,16 @@ class ModelsTest {
             "devices":[{"addr":"AA:BB:CC:DD:EE:FF","name":"Телефон","connected":true,"playing":false}],"error":""}""")
         assertEquals("Телефон", bt.devices.single().name)
     }
+
+    @Test fun airplayFromDocs() {
+        val ap = StationJson.decodeFromString(AirPlay.serializer(), """{"on":true,"name":"LibreStation",
+            "active":true,"playing":true,"client":"iPhone","track":"Artist — Track","error":""}""")
+        assertTrue(ap.on)
+        assertTrue(ap.active)
+        assertTrue(ap.playing)
+        assertEquals("iPhone", ap.client)
+        assertEquals("Artist — Track", ap.track)
+        val s = StationJson.decodeFromString(StationState.serializer(), """{"airplay":null}""")
+        assertNull(s.airplay)
+    }
 }

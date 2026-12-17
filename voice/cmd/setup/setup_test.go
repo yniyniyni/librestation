@@ -667,3 +667,29 @@ printf '__librestation_rc=%s\n' $rc`, "sh", last)
 		t.Fatalf("err = %v", err)
 	}
 }
+
+func TestAirPlayInstallAndExportClean(t *testing.T) {
+	s := airplayInstallScript()
+	for _, want := range []string{
+		airplayArchive.name,
+		"shairport-sync-dbus-policy.conf",
+		"avahi-daemon libavahi-client3 libgcrypt20 libplist-2.0-4 libconfig11 libpopt0",
+		"apt-get clean",
+		"host-name=librestation",
+		"allow-interfaces=wlan0",
+	} {
+		if !strings.Contains(s, want) {
+			t.Errorf("missing %q in airplayInstallScript:\n%s", want, s)
+		}
+	}
+	pack := packScript()
+	for _, clean := range []string{
+		rootfs + "/tmp/airplay-out.fifo",
+		rootfs + "/run/dbus/system_bus_socket",
+		rootfs + "/run/avahi-daemon/pid",
+	} {
+		if !strings.Contains(pack, clean) {
+			t.Errorf("missing %q in packScript:\n%s", clean, pack)
+		}
+	}
+}

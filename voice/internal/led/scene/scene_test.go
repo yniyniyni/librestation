@@ -720,3 +720,47 @@ func TestBTStateExpires(t *testing.T) {
 		t.Errorf("BT(\"\") did not clear: %q", s.layer)
 	}
 }
+
+func TestAirPlayRingAndPriority(t *testing.T) {
+	s, c := newScene(Assets{})
+	s.AirPlayShot("connect")
+	c.add(40 * time.Millisecond)
+	_, ring := s.Frame()
+	if s.layer != "airplay:connect" || !lit(ring) {
+		t.Fatalf("connect layer=%q ring=%+v", s.layer, ring[0])
+	}
+	c.add(btShotFallback)
+	s.AirPlay("playing")
+	_, ring = s.Frame()
+	if s.layer != "music" || ring[0] != airplayColor {
+		t.Fatalf("playing layer=%q ring=%+v, want %+v", s.layer, ring[0], airplayColor)
+	}
+
+	// AI beats AirPlay.
+	s.AI(true, "listening")
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	if s.layer != "ai:listening" {
+		t.Fatalf("AI must beat AirPlay: %q", s.layer)
+	}
+	s.AI(false, "")
+	c.add(aiFade)
+	s.AirPlay("playing")
+	s.Frame()
+
+	// Alarm beats AirPlay.
+	s.Ring("alarm")
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	if s.layer != "ring:alarm" {
+		t.Fatalf("alarm must beat AirPlay: %q", s.layer)
+	}
+	s.Ring("")
+	c.add(aiFade)
+	// Without repeated AirPlay("playing"), state expires after eventHold.
+	c.add(eventHold)
+	s.Frame()
+	if s.layer != "clock" {
+		t.Fatalf("AirPlay state did not expire: %q", s.layer)
+	}
+}

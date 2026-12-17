@@ -229,3 +229,38 @@ func TestPhoneVolumeDuringRingKeepsHold(t *testing.T) {
 type nopSetter struct{}
 
 func (nopSetter) SetVolume(int) error { return nil }
+
+func TestOutputAirplayGainDuckAndHold(t *testing.T) {
+	dir := t.TempDir()
+	apGain := filepath.Join(dir, "airplay-gain")
+	o := newOutput(nil, filepath.Join(dir, "gain"))
+	o.setAirplayGainFile(apGain)
+
+	readAP := func() string {
+		t.Helper()
+		b, err := os.ReadFile(apGain)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return strings.TrimSpace(string(b))
+	}
+	if got := readAP(); got != "1" {
+		t.Fatalf("initial airplay gain = %q, want 1", got)
+	}
+	o.duck(0.2)
+	if got := readAP(); got != "0.2" {
+		t.Fatalf("ducked airplay gain = %q, want 0.2", got)
+	}
+	o.hold(25)
+	if got := readAP(); got != "0" {
+		t.Fatalf("held airplay gain = %q, want 0", got)
+	}
+	o.hold(-1)
+	if got := readAP(); got != "0.2" {
+		t.Fatalf("after hold with duck = %q, want 0.2", got)
+	}
+	o.duck(1)
+	if got := readAP(); got != "1" {
+		t.Fatalf("restored airplay gain = %q, want 1", got)
+	}
+}

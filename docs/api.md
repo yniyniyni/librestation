@@ -93,7 +93,7 @@ dns-sd -B _librestation._tcp
 
 ```json
 {"api_version": 1, "name": "localhost",
- "features": {"alarms": true, "assistant": true, "bluetooth": true, "judge": true, "led": true, "player": true, "quick": true, "volume": true}}
+ "features": {"airplay": true, "alarms": true, "assistant": true, "bluetooth": true, "judge": true, "led": true, "player": true, "quick": true, "volume": true}}
 ```
 
 **`GET /state`** отдаёт снимок. `null` у `volume` значит, что управления громкостью нет; `null` у
@@ -218,6 +218,26 @@ dns-sd -B _librestation._tcp
 несколько минут; повторный вызов продлевает. **`DELETE /bluetooth/devices/{addr}`** забывает
 спаренное устройство; адрес вида `AA:BB:CC:DD:EE:FF`, иначе `400`. Все три отвечают новым
 состоянием, как `GET /bluetooth`.
+
+### AirPlay
+
+Поле `airplay` в `/state` содержит то же, что `GET /airplay`; `null` значит, что AirPlay не
+установлен. Тогда все адреса `/airplay` отвечают `404` «AirPlay недоступен». Любое изменение будит
+поток `/events`.
+
+**`GET /airplay`** отвечает так:
+
+```json
+{
+  "on": true, "name": "LibreStation", "active": true, "playing": true,
+  "client": "iPhone", "track": "Artist — Track", "error": ""
+}
+```
+
+**`PATCH /airplay`** с `{"on": true|false}` включает и выключает AirPlay, с `{"name": "..."}`
+меняет отображаемое имя (1..64 символа без управляющих, иначе `400`).
+**`POST /airplay/disconnect`** сбрасывает текущую сессию AirPlay. Оба отвечают новым состоянием,
+как `GET /airplay`.
 
 ### Срабатывания
 

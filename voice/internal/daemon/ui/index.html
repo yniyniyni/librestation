@@ -349,6 +349,16 @@
           <div id="btdevices"></div>
         </div>
       </div>
+      <div id="apgroup" hidden>
+        <h2 class="gtitle">AirPlay</h2>
+        <div class="group">
+          <div id="aperr" class="bad small" hidden></div>
+          <label class="field"><span>AirPlay 2<br><span class="muted small">приём звука с iPhone, iPad и Mac</span></span><input type="checkbox" class="sw" id="apon"></label>
+          <div class="field" id="apnamerow"><span>Имя</span>
+            <span class="row"><input type="text" id="apname" maxlength="64" placeholder="LibreStation" aria-label="Имя колонки в AirPlay"><button id="apnamesave">Сохранить</button></span></div>
+          <div class="field"><span>Сессия<br><span class="muted small" id="apstatus"></span></span><button id="apdisconnect">Отключить</button></div>
+        </div>
+      </div>
       <div>
         <h2 class="gtitle">Проверка срабатываний</h2>
         <div class="group">
@@ -695,6 +705,22 @@ function renderBluetooth(s) {
   setValue($("btname"), bt.name || "");
   setHTML($("btdevices"), (bt.devices || []).map(btDeviceRow).join("") || `<div class="field muted">Спаренных устройств нет</div>`);
 }
+function renderAirPlay(s) {
+  const ap = s.airplay;
+  $("apgroup").hidden = !ap;
+  if (!ap) return;
+  $("aperr").hidden = !ap.error;
+  $("aperr").textContent = ap.error ? "AirPlay: " + ap.error : "";
+  setChecked($("apon"), ap.on);
+  setValue($("apname"), ap.name || "");
+  let st = ap.on ? "Не подключён" : "Выключен";
+  if (ap.active) {
+    const parts = [ap.client || "Подключён", ap.playing ? "играет" : "пауза", ap.track || ""].filter(Boolean);
+    st = parts.join(" · ");
+  }
+  $("apstatus").textContent = st;
+  $("apdisconnect").disabled = !ap.active;
+}
 setInterval(() => {
   if (tab === "settings" && state && state.bluetooth && state.bluetooth.visible) {
     $("btvisnote").textContent = btVisText(state.bluetooth);
@@ -816,7 +842,7 @@ function render() {
   $("brand").textContent = name; document.title = name;
   renderHome(s);
   if (tab === "words") { renderWords(s); renderEnroll(s); renderTrain(s); }
-  if (tab === "settings") { renderSettings(s); renderBluetooth(s); }
+  if (tab === "settings") { renderSettings(s); renderBluetooth(s); renderAirPlay(s); }
   if (tab === "alarms") renderAlarms(s);
 }
 function renderHits() {
@@ -954,6 +980,7 @@ document.addEventListener("change", (ev) => {
   if (t.id === "knobstep") run(null, async () => { await api("PATCH", "/volume", { knob_step: +t.value }); done(); });
   if (t.id === "ledauto" || t.id === "ledbright" || ds.led) { saveLED(); done(); }
   if (t.id === "bton") run(null, () => api("PATCH", "/bluetooth", { on: t.checked }));
+  if (t.id === "apon") run(null, () => api("PATCH", "/airplay", { on: t.checked }));
   if ("quickon" in ds) run(null, () => api("PATCH", "/settings", { quick: { off: !t.checked } }));
   if (ds.quick) run(null, () => api("PATCH", "/settings", { quick: { group: ds.quick, on: t.checked } }));
   if (ds.stockwake) run(null, () => api("PATCH", "/settings", { stock_wake: { [ds.stockwake]: t.checked } }));
@@ -975,6 +1002,8 @@ document.addEventListener("click", (ev) => {
   });
   if (t.id === "btvisible") run(t, () => api("POST", "/bluetooth/visible"));
   if (t.id === "btnamesave") run(t, () => api("PATCH", "/bluetooth", { name: $("btname").value.trim() }));
+  if (t.id === "apnamesave") run(t, () => api("PATCH", "/airplay", { name: $("apname").value.trim() }));
+  if (t.id === "apdisconnect") run(t, () => api("POST", "/airplay/disconnect"));
   if (ds.btforget) run(t, async () => {
     if (await ask(`Забыть «${ds.btname}»? Чтобы подключиться снова, телефон нужно спарить заново.`, { ok: "Забыть", danger: true })) {
       await api("DELETE", "/bluetooth/devices/" + encodeURIComponent(ds.btforget));

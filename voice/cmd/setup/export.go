@@ -59,8 +59,8 @@ func packScript() string {
 		fmt.Fprintf(&b, "if $BB grep -q ' %[1]s/%[2]s ' /proc/mounts; then $BB umount %[1]s/%[2]s || $BB umount -l %[1]s/%[2]s; fi\n", rootfs, m)
 	}
 	fmt.Fprintf(&b, "if $BB grep -q ' %s/' /proc/mounts; then echo 'rootfs is still mounted'; exit 1; fi\n", rootfs)
-	// sockets cannot go into a tar; pulseaudio makes a new one at start
-	fmt.Fprintf(&b, "rm -f %s/tmp/pulse.sock\n", rootfs)
+	// sockets and runtime pipes/pids cannot go into a tar; start.sh recreates them
+	fmt.Fprintf(&b, "rm -f %s/tmp/pulse.sock %s/tmp/airplay-out.fifo %s/run/dbus/system_bus_socket %s/run/dbus/pid %s/run/avahi-daemon/socket %s/run/avahi-daemon/pid\n", rootfs, rootfs, rootfs, rootfs, rootfs, rootfs)
 	fmt.Fprintf(&b, "rm -f %s\nmkdir -p %s\nfail=\n", exportTar, exportHold)
 	for _, p := range personal {
 		fmt.Fprintf(&b, "if [ -e %[1]s/%[2]s ] || [ -L %[1]s/%[2]s ]; then mkdir -p %[3]s/%[4]s && mv -f %[1]s/%[2]s %[3]s/%[2]s || fail=1; fi\n",

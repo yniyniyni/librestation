@@ -1,0 +1,98 @@
+name: Build AirPlay 2 binaries (arm64)
+
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - '.github/workflows/airplay-bins.yml'
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04-arm
+    container:
+      image: debian:trixie
+    steps:
+      - name: Install build dependencies
+        run: |
+          apt-get update
+          DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
+            ca-certificates \
+            build-essential \
+            git \
+            autoconf \
+            automake \
+            libtool \
+            pkg-config \
+            xxd \
+            libpopt-dev \
+            libconfig-dev \
+            libpulse-dev \
+            libavahi-client-dev \
+            libssl-dev \
+            libsoxr-dev \
+            libplist-dev \
+            libplist-utils \
+            libsodium-dev \
+            uuid-dev \
+            libgcrypt20-dev \
+            libglib2.0-dev \
+            libavutil-dev \
+            libavcodec-dev \
+            libavformat-dev
+
+      - name: Build nqptp 1.2.9
+        run: |
+          git clone --depth 1 --branch 1.2.9 https://github.com/mikebrady/nqptp.git /tmp/nqptp
+          cd /tmp/nqptp
+          autoreconf -fi
+          ./configure
+          make -j"$(nproc)"
+
+      - name: Build shairport-sync 5.8.2
+        run: |
+          git clone --depth 1 --branch 5.8.2 https://github.com/mikebrady/shairport-sync.git /tmp/shairport-sync
+          cd /tmp/shairport-sync
+          autoreconf -fi
+          ./configure \
+            --sysconfdir=/etc \
+            --with-airplay-2 \
+            --with-pulseaudio \
+            --with-avahi \
+            --with-ssl=openssl \
+            --with-soxr \
+            --with-dbus-interface \
+            --with-mpris-interface \
+            --with-metadata \
+            --with-pipe
+          make -j"$(nproc)"
+
+      - name: Package binaries and manifest
+        run: |
+          mkdir -p /tmp/out /tmp/dist
+          cp /tmp/nqptp/nqptp /tmp/out/nqptp
+          cp /tmp/shairport-sync/shairport-sync /tmp/out/shairport-sync
+          strip /tmp/out/nqptp /tmp/out/shairport-sync
+          cp /tmp/shairport-sync/scripts/shairport-sync-dbus-policy.conf /tmp/out/shairport-sync-dbus-policy.conf
+          {
+            echo "nqptp: 1.2.9"
+            /tmp/out/nqptp -V || true
+            echo "shairport-sync: 5.8.2"
+            /tmp/out/shairport-sync -V || true
+            echo "=== ldd nqptp ==="
+            ldd /tmp/out/nqptp
+            echo "=== ldd shairport-sync ==="
+            ldd /tmp/out/shairport-sync
+          } > /tmp/out/MANIFEST.txt
+          cat /tmp/out/MANIFEST.txt
+          tar -czf /tmp/dist/airplay-bins-arm64.tar.gz -C /tmp/out .
+          (cd /tmp/dist && sha256sum airplay-bins-arm64.tar.gz > SHA256SUMS)
+          ls -lh /tmp/dist
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: airplay-bins-arm64
+          path: |
+            /tmp/dist/airplay-bins-arm64.tar.gz
+            /tmp/dist/SHA256SUMS
+          if-no-files-found: error

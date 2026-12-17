@@ -125,6 +125,12 @@ type Scene struct {
 	btShot   string // connect, disconnect; "" = none
 	btShotOn time.Time
 
+	apState  string // playing; "" = none
+	apOn     time.Time
+	apSeen   time.Time
+	apShot   string // connect, disconnect; "" = none
+	apShotOn time.Time
+
 	ai        bool
 	aiState   string    // listening, thinking, speaking, error
 	aiOn      time.Time // when the layer came on; its motion runs from here
@@ -247,6 +253,33 @@ func (s *Scene) BT(state string) {
 	s.btState, s.btSeen = state, now
 }
 
+// airplayColor is the AirPlay indicator color (cool light cyan-white, distinct from btBlue).
+var airplayColor = asset.RGB{R: 160, G: 225, B: 255}
+
+// AirPlay sets the AirPlay state ("playing" or ""). Held until eventHold.
+func (s *Scene) AirPlay(state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if state != s.apState {
+		s.apOn = now
+		if state == "playing" && !s.playing {
+			s.playStart = now
+		}
+	}
+	s.apState, s.apSeen = state, now
+}
+
+// AirPlayShot plays the one-shot ring flash for AirPlay "connect" or "disconnect".
+func (s *Scene) AirPlayShot(kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if kind == "disconnect" {
+		s.apState = ""
+	}
+	s.apShot, s.apShotOn = kind, now
+}
 // BTShot plays the one-shot animation of a Bluetooth "connect" or "disconnect".
 func (s *Scene) BTShot(kind string) {
 	s.mu.Lock()
@@ -319,7 +352,7 @@ func fadeFor(from, to string) time.Duration {
 		return 0 // it should be seen at once
 	case strings.HasPrefix(from, "ring:"):
 		return aiFade
-	case to == "volume" || to == "command" || to == "bt:connect" || to == "bt:disconnect":
+	case to == "volume" || to == "command" || to == "bt:connect" || to == "bt:disconnect" || to == "airplay:connect" || to == "airplay:disconnect":
 		return 0
 	case fromAI && toAI:
 		return aiStateFade
@@ -372,6 +405,15 @@ func (s *Scene) compose(now time.Time, dt time.Duration) (anim.Screen, anim.Ring
 		s.overlay = overlayNone
 	}
 
+	if s.apState != "" && now.Sub(s.apSeen) >= eventHold {
+		s.apState = ""
+	}
+	if s.apShot != "" {
+		if t := now.Sub(s.apShotOn); t < btShotFallback {
+			return anim.Clock(s.font, now, 3), anim.RingBlink(airplayColor, t), "airplay:" + s.apShot
+		}
+		s.apShot = ""
+	}
 	if s.btState != "" && now.Sub(s.btSeen) >= eventHold {
 		s.btState = ""
 	}
@@ -414,6 +456,9 @@ func (s *Scene) compose(now time.Time, dt time.Duration) (anim.Screen, anim.Ring
 			ring = anim.Pattern(p, now.Sub(s.btOn))
 		}
 		return s.musicScreen(now, dt), ring, "music"
+	}
+	if s.apState == "playing" {
+		return s.musicScreen(now, dt), anim.RingBlink(airplayColor, 0), "music"
 	}
 	if s.playing {
 		return s.musicScreen(now, dt), anim.Ring{}, "music"
