@@ -39,6 +39,7 @@ ring/screen UI. Docs are in Russian.*
 | Ассистент | `voice/internal/assistant`, `agent`, `tools`, `tts`, `spotifyapi`, `geminilive` | Слово-триггер → фраза в Gemini Live → инструменты (Spotify Web API, плеер и громкость, погода, время, Google Search) → потоковый голосовой ответ. Работает внутри `voiced`; старый агент и TTS/Piper остаются запасным путём. |
 | `ledd` | `voice/cmd/ledd` | Часы, спектр музыки, громкость и реакция на команды для кольца и экрана. |
 | `setup` | `setup`, `voice/cmd/setup` | Установка по шагам и проверка работающей колонки (`./setup doctor`). |
+| Приложение | `android/` | Android-клиент панели (Kotlin, Compose, Material 3 Expressive): всё то же, что в веб-панели, через тот же REST API. |
 
 Дизайн и решения — в `docs/`: голосовые команды
 ([docs/2026-10-29-voice-commands-design.md](docs/2026-10-29-voice-commands-design.md)),
@@ -307,6 +308,27 @@ http://<ip-колонки>:8780
 Панель работает через [REST API](docs/api.md), по нему же можно написать своё
 приложение. Колонка находится в сети через mDNS как `_librestation._tcp`. Пока
 панель никто не открыл, она не тратит CPU.
+
+### Приложение для Android
+
+В `android/` лежит приложение с теми же разделами, что у панели. Оно находит колонку
+через mDNS, а если сеть режет multicast, берёт адрес вручную (порт по умолчанию 8780).
+Состояние приходит одним потоком `/events`; когда приложение свёрнуто, поток
+закрыт, а частые индикаторы (`live=1`) приложение просит, только пока они на экране.
+Нужен Android 8 или новее.
+
+Сборка (нужен Android SDK с платформой `android-37.1`, Java 17):
+
+```sh
+cd android
+./gradlew assembleDebug          # app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest      # модели, адреса, клиент API на MockWebServer
+adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+Путь к SDK берётся из `ANDROID_HOME` или `android/local.properties`
+(`sdk.dir=...`). Аутентификации у API нет, поэтому приложение, как и панель,
+работает только в доверенной локальной сети.
 
 Ложные срабатывания размечаются частично автоматически. Последние 50
 срабатываний хранятся в `<data>/hits` и переживают перезапуск.
