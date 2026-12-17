@@ -12,7 +12,9 @@ import (
 )
 
 // Event is one datagram. T selects the kind: "volume", "cmd", "audio", "ai", "ring"
-// (A: alarm, timer, "" = over), "timer" (V: seconds left, 0 = none).
+// (A: alarm, timer, "" = over), "timer" (V: seconds left, 0 = none),
+// "bt" (A: "visible" or "playing", sent each second while that state holds;
+// "connect" or "disconnect", once).
 type Event struct {
 	T     string    `json:"t"`
 	V     int       `json:"v,omitempty"`

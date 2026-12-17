@@ -117,3 +117,50 @@ func TestDecoderPanicIsAnError(t *testing.T) {
 		t.Error("no error")
 	}
 }
+
+func TestDecodeFile(t *testing.T) {
+	dir := t.TempDir()
+	p := filepath.Join(dir, "a.wav")
+	if err := wav.WriteFile(p, []int16{5, 6, 7, 8}, 44100); err != nil {
+		t.Fatal(err)
+	}
+	pcm, rate, err := DecodeFile(p)
+	if err != nil || rate != 44100 || len(pcm) != 4 {
+		t.Fatalf("wav: %v at %d, %v", pcm, rate, err)
+	}
+	if _, _, err := DecodeFile(filepath.Join(dir, "none.wav")); err == nil {
+		t.Error("missing file: no error")
+	}
+	// Broken input is an error, not a panic or an empty sound.
+	for _, name := range []string{"bad.mp3", "bad.wav", "empty.wav", "x.ogg"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("junk junk junk"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := DecodeFile(filepath.Join(dir, name)); err == nil {
+			t.Errorf("%s: no error", name)
+		}
+	}
+}
+
+// silentMP3 is a few frames of MPEG-1 layer III silence (44.1 kHz, stereo,
+// 128 kbit/s), made here so no firmware sound is needed.
+func silentMP3() []byte {
+	var b []byte
+	for range 4 {
+		frame := make([]byte, 417)
+		copy(frame, []byte{0xFF, 0xFB, 0x90, 0x00})
+		b = append(b, frame...)
+	}
+	return b
+}
+
+func TestDecodeFileMP3(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "s.mp3")
+	if err := os.WriteFile(p, silentMP3(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	pcm, rate, err := DecodeFile(p)
+	if err != nil || rate != 44100 || len(pcm) < 1152 {
+		t.Fatalf("%d samples at %d, %v", len(pcm), rate, err)
+	}
+}

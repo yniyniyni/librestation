@@ -536,3 +536,187 @@ func TestTimerGoesWithoutEvents(t *testing.T) {
 		t.Error("shown after the end")
 	}
 }
+
+func btAssets() Assets {
+	ringFr := [24]asset.RGB{}
+	for i := range ringFr {
+		ringFr[i] = asset.RGB{B: 90}
+	}
+	return Assets{
+		BTConnect:     &asset.Anim{Frames: [][]uint8{make([]uint8, asset.ScreenW*asset.ScreenH), flat(7).Frames[0]}, Delays: []time.Duration{300 * time.Millisecond, 500 * time.Millisecond}},
+		BTDisconnect:  flat(9),
+		BTPlayingRing: &asset.RingPattern{Frames: [][24]asset.RGB{ringFr}, Delays: []time.Duration{time.Second}, Loop: true},
+		AlarmRing:     &asset.RingPattern{Frames: [][24]asset.RGB{{{R: 255}}}, Delays: []time.Duration{time.Second}, Loop: true},
+	}
+}
+
+func TestBTShotOverlay(t *testing.T) {
+	s, c := newScene(btAssets())
+	s.Frame()
+	s.BTShot("connect")
+	c.add(40 * time.Millisecond)
+	scr, _ := s.Frame()
+	if s.layer != "bt:connect" {
+		t.Fatalf("layer %q", s.layer)
+	}
+	if scr != anim.Anim(btAssets().BTConnect, 0) {
+		t.Error("screen is not the connect animation")
+	}
+	c.add(500 * time.Millisecond)
+	scr, _ = s.Frame()
+	if scr[0] != 7 {
+		t.Errorf("second frame: %d", scr[0])
+	}
+	c.add(400 * time.Millisecond) // past 800 ms
+	s.Frame()
+	if s.layer != "clock" {
+		t.Errorf("after the animation: %q", s.layer)
+	}
+	s.BTShot("disconnect")
+	c.add(40 * time.Millisecond)
+	if scr, _ = s.Frame(); s.layer != "bt:disconnect" || scr[0] != 9 {
+		t.Errorf("disconnect: %q %d", s.layer, scr[0])
+	}
+}
+
+func TestBTShotWithoutFiles(t *testing.T) {
+	s, c := newScene(Assets{})
+	s.BTShot("connect")
+	seen := map[bool]bool{}
+	for range 10 {
+		c.add(100 * time.Millisecond)
+		_, ring := s.Frame()
+		if s.layer != "bt:connect" {
+			break
+		}
+		seen[lit(ring)] = true
+		if lit(ring) && ring[0].B == 0 {
+			t.Fatal("blink is not blue")
+		}
+	}
+	if !seen[true] || !seen[false] {
+		t.Errorf("no blue blink: %v", seen)
+	}
+	c.add(time.Second)
+	s.Frame()
+	if s.layer != "clock" {
+		t.Errorf("fallback shot did not end: %q", s.layer)
+	}
+}
+
+func TestBTShotOnAtOnceOverAI(t *testing.T) {
+	s, c := newScene(btAssets())
+	s.AI(true, "listening")
+	s.Frame()
+	s.BTShot("connect")
+	c.add(40 * time.Millisecond)
+	scr, _ := s.Frame()
+	if scr != anim.Anim(btAssets().BTConnect, 40*time.Millisecond) {
+		t.Error("the shot faded in over the assistant")
+	}
+}
+
+func TestBTPlayingRing(t *testing.T) {
+	s, c := newScene(btAssets())
+	s.BT("playing")
+	c.add(40 * time.Millisecond)
+	_, ring := s.Frame()
+	if s.layer != "music" {
+		t.Fatalf("layer %q", s.layer)
+	}
+	if ring[3] != (asset.RGB{B: 90}) {
+		t.Errorf("ring %+v", ring[3])
+	}
+	s2, c2 := newScene(Assets{})
+	s2.BT("playing")
+	c2.add(40 * time.Millisecond)
+	_, ring = s2.Frame()
+	if !lit(ring) || ring[0].B == 0 || ring[0].R != 0 {
+		t.Errorf("fallback ring %+v", ring[0])
+	}
+}
+
+func TestBTVisiblePulse(t *testing.T) {
+	s, c := newScene(Assets{})
+	s.BT("visible")
+	vals := map[uint8]bool{}
+	for range 40 {
+		c.add(50 * time.Millisecond)
+		s.BT("visible")
+		scr, ring := s.Frame()
+		if s.layer != "bt:visible" {
+			t.Fatalf("layer %q", s.layer)
+		}
+		if scr != anim.Clock(asset.BuiltinFont(), c.now(), 3) {
+			t.Fatal("screen is not the clock")
+		}
+		if ring[0].B == 0 || ring[0].R != 0 {
+			t.Fatalf("ring %+v", ring[0])
+		}
+		vals[ring[0].B] = true
+	}
+	if len(vals) < 3 {
+		t.Error("the ring does not pulse")
+	}
+}
+
+func TestBTLayerOrder(t *testing.T) {
+	s, c := newScene(btAssets())
+	s.BT("visible")
+	s.AI(true, "listening")
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	if s.layer != "ai:listening" {
+		t.Errorf("assistant must beat visible: %q", s.layer)
+	}
+	s.AI(false, "")
+	s.Timer(60)
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	if s.layer != "bt:visible" {
+		t.Errorf("visible must beat the timer: %q", s.layer)
+	}
+	s.Volume(30, 1)
+	s.BTShot("connect")
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	if s.layer != "volume" {
+		t.Errorf("volume must beat the shot: %q", s.layer)
+	}
+}
+
+func TestRingBeatsBT(t *testing.T) {
+	s, c := newScene(btAssets())
+	s.BT("playing")
+	s.BTShot("connect")
+	s.Ring("alarm")
+	c.add(40 * time.Millisecond)
+	_, ring := s.Frame()
+	if s.layer != "ring:alarm" || ring[0] != (asset.RGB{R: 255}) {
+		t.Errorf("layer %q ring %+v", s.layer, ring[0])
+	}
+}
+
+func TestBTStateExpires(t *testing.T) {
+	s, c := newScene(btAssets())
+	s.BT("playing")
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	c.add(eventHold - 100*time.Millisecond)
+	s.Frame()
+	if s.layer != "music" {
+		t.Fatalf("expired early: %q", s.layer)
+	}
+	c.add(200 * time.Millisecond)
+	s.Frame()
+	if s.layer != "clock" {
+		t.Errorf("state not lifted: %q", s.layer)
+	}
+	s.BT("visible")
+	s.BT("")
+	c.add(40 * time.Millisecond)
+	s.Frame()
+	if s.layer != "clock" {
+		t.Errorf("BT(\"\") did not clear: %q", s.layer)
+	}
+}

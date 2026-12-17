@@ -68,6 +68,10 @@ type Assets struct {
 
 	AlarmScreen, TimerBell, TimerLoop *asset.Anim
 	AlarmRing, TimerRing              *asset.RingPattern
+
+	// Bluetooth: the one-shot screens and the ring while the phone plays.
+	BTConnect, BTDisconnect *asset.Anim
+	BTPlayingRing           *asset.RingPattern
 }
 
 const (
@@ -86,6 +90,8 @@ const (
 	// eventHold ends a ring or a timer that voiced stopped telling about: its
 	// events are sent each second and may be lost, voiced may be gone.
 	eventHold = 3 * time.Second
+	// btShotFallback is how long a Bluetooth one-shot lasts without its GIF.
+	btShotFallback = 1500 * time.Millisecond
 	// timerSwap is how long a running timer shows its animation, then the time.
 	timerSwap = 5 * time.Second
 )
@@ -112,6 +118,12 @@ type Scene struct {
 	timerSecs int // time left on the nearest timer; 0 = none
 	timerOn   time.Time
 	timerSeen time.Time
+
+	btState  string // visible, playing; "" = none
+	btOn     time.Time
+	btSeen   time.Time
+	btShot   string // connect, disconnect; "" = none
+	btShotOn time.Time
 
 	ai        bool
 	aiState   string    // listening, thinking, speaking, error
@@ -216,6 +228,32 @@ func (s *Scene) AI(on bool, state string) {
 	s.ai, s.aiState = on, state
 }
 
+// btBlue is the Bluetooth color.
+var btBlue = asset.RGB{R: 0, G: 80, B: 255}
+
+// BT sets the Bluetooth state: "visible" (the speaker can be found), "playing"
+// (the phone plays) or "" (none). The state is held, voiced repeats it; it
+// ends eventHold after the last call.
+func (s *Scene) BT(state string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	now := s.now()
+	if state != s.btState {
+		s.btOn = now
+		if state == "playing" && !s.playing {
+			s.playStart = now
+		}
+	}
+	s.btState, s.btSeen = state, now
+}
+
+// BTShot plays the one-shot animation of a Bluetooth "connect" or "disconnect".
+func (s *Scene) BTShot(kind string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.btShot, s.btShotOn = kind, s.now()
+}
+
 // Playing switches the music layer.
 func (s *Scene) Playing(p bool) {
 	s.mu.Lock()
@@ -281,7 +319,7 @@ func fadeFor(from, to string) time.Duration {
 		return 0 // it should be seen at once
 	case strings.HasPrefix(from, "ring:"):
 		return aiFade
-	case to == "volume" || to == "command":
+	case to == "volume" || to == "command" || to == "bt:connect" || to == "bt:disconnect":
 		return 0
 	case fromAI && toAI:
 		return aiStateFade
@@ -334,6 +372,27 @@ func (s *Scene) compose(now time.Time, dt time.Duration) (anim.Screen, anim.Ring
 		s.overlay = overlayNone
 	}
 
+	if s.btState != "" && now.Sub(s.btSeen) >= eventHold {
+		s.btState = ""
+	}
+	if s.btShot != "" {
+		a := s.btShotAnim()
+		length := btShotFallback
+		if a != nil {
+			length = 0
+			for _, d := range a.Delays {
+				length += d
+			}
+		}
+		if t := now.Sub(s.btShotOn); t < length {
+			if a == nil {
+				return anim.Clock(s.font, now, 3), anim.RingBlink(btBlue, t), "bt:" + s.btShot
+			}
+			return anim.Anim(a, t), anim.Ring{}, "bt:" + s.btShot
+		}
+		s.btShot = ""
+	}
+
 	switch {
 	case s.ai:
 		if s.aiState == "error" && now.Sub(s.aiStart) >= AIErrorHold {
@@ -349,8 +408,18 @@ func (s *Scene) compose(now time.Time, dt time.Duration) (anim.Screen, anim.Ring
 		}
 		return scr, s.aiRing(t, now.Sub(s.aiStart), dt), "ai:" + s.aiState
 	}
+	if s.btState == "playing" {
+		ring := anim.RingBlink(btBlue, 0) // steady blue without the stock pattern
+		if p := s.assets.BTPlayingRing; p != nil {
+			ring = anim.Pattern(p, now.Sub(s.btOn))
+		}
+		return s.musicScreen(now, dt), ring, "music"
+	}
 	if s.playing {
 		return s.musicScreen(now, dt), anim.Ring{}, "music"
+	}
+	if s.btState == "visible" {
+		return anim.Clock(s.font, now, 3), anim.RingPulse(btBlue, now.Sub(s.btOn)), "bt:visible"
 	}
 	if s.timerSecs > 0 && now.Sub(s.timerSeen) >= eventHold {
 		s.timerSecs = 0
@@ -363,6 +432,13 @@ func (s *Scene) compose(now time.Time, dt time.Duration) (anim.Screen, anim.Ring
 		return anim.TimeLeft(s.font, s.timerSecs), anim.Ring{}, "timer"
 	}
 	return anim.Clock(s.font, now, 3), anim.Ring{}, "clock"
+}
+
+func (s *Scene) btShotAnim() *asset.Anim {
+	if s.btShot == "connect" {
+		return s.assets.BTConnect
+	}
+	return s.assets.BTDisconnect
 }
 
 // ringFrame draws a ring t into it. With the stock files gone it still shows.

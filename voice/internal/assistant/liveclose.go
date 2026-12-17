@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"encoding/json"
 	"strings"
 	"time"
 )
@@ -15,10 +16,10 @@ const (
 // closingTools end the conversation as soon as their reply has played.
 // no_request (Live only) closes silently before any reply; it is here so
 // every declared tool has a class.
-var closingTools = map[string]bool{"play_music": true, "playback": true, "like_track": true, "alarm": true, "timer": true, "end_conversation": true, "no_request": true}
+var closingTools = map[string]bool{"play_music": true, "playback": true, "like_track": true, "alarm": true, "bluetooth": true, "timer": true, "end_conversation": true, "no_request": true}
 
 // infoTools give a fact and leave a short window for a follow-up.
-var infoTools = map[string]bool{"get_weather": true, "get_time": true, "alarms_list": true}
+var infoTools = map[string]bool{"get_weather": true, "get_time": true, "alarms_list": true, bluetoothStatus: true}
 
 // dialogTools keep the conversation open for the full window.
 var dialogTools = map[string]bool{"web_answer": true, "now_playing": true}
@@ -27,6 +28,22 @@ var dialogTools = map[string]bool{"web_answer": true, "now_playing": true}
 // waited for. Their failure is still told. A like makes no sound of its own,
 // so it keeps its reply.
 var silentTools = map[string]bool{"playback": true}
+
+// bluetoothStatus is the class name of a bluetooth call that only asks: a fact,
+// where on and off are commands.
+const bluetoothStatus = "bluetooth_status"
+
+// toolClassName is the name a call is classified by: the tool's own, except a
+// bluetooth status.
+func toolClassName(name string, args json.RawMessage) string {
+	if name == "bluetooth" {
+		var a struct{ Action string }
+		if json.Unmarshal(args, &a) == nil && a.Action == "status" {
+			return bluetoothStatus
+		}
+	}
+	return name
+}
 
 // toolResult is one tool call of a turn.
 type toolResult struct {

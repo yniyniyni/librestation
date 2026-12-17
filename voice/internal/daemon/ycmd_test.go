@@ -2,14 +2,17 @@ package daemon
 
 import (
 	"context"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"voice/internal/bt"
 	miccap "voice/internal/capture"
 	"voice/internal/wav"
 	"voice/internal/ycmd"
@@ -588,5 +591,112 @@ func TestSpotCommandsReturnsChannelZero(t *testing.T) {
 	}
 	if peak < 4000 || peak > 12000 {
 		t.Errorf("peak %d, want about 8000: channel 0 at its own level", peak)
+	}
+}
+
+type fakeBT struct {
+	mu    sync.Mutex
+	calls []string
+	st    bt.State
+}
+
+func (b *fakeBT) rec(s string) error {
+	b.mu.Lock()
+	b.calls = append(b.calls, s)
+	b.mu.Unlock()
+	return nil
+}
+func (b *fakeBT) TurnOn(visible bool) error { return b.rec(fmt.Sprintf("on(%v)", visible)) }
+func (b *fakeBT) TurnOff() error            { return b.rec("off") }
+func (b *fakeBT) MakeVisible() error        { return b.rec("visible") }
+func (b *fakeBT) SetName(n string) error    { return b.rec("name(" + n + ")") }
+func (b *fakeBT) Forget(a string) error     { return b.rec("forget(" + a + ")") }
+func (b *fakeBT) State() bt.State           { return b.st }
+func (b *fakeBT) got() []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return append([]string(nil), b.calls...)
+}
+
+func TestBluetoothCommandsRunWhenIdle(t *testing.T) {
+	for _, c := range []struct{ cmd, want string }{{"включи блютуз", "on(true)"}, {"выключи блютуз", "off"}} {
+		t.Run(c.cmd, func(t *testing.T) {
+			d, _, _, _, done := cmdTest(t)
+			b := &fakeBT{}
+			d.opt.Bluetooth = b
+			d.playback = "paused" // works with or without music
+			say(d, c.cmd)
+			<-done
+			if g := b.got(); !slices.Equal(g, []string{c.want}) {
+				t.Fatalf("bluetooth %v", g)
+			}
+			if h := lastHit(t, d); !h.Fired {
+				t.Fatalf("hit %+v", h)
+			}
+		})
+	}
+}
+
+func TestBluetoothCommandsIgnoredInSession(t *testing.T) {
+	for _, st := range []string{"listening", "thinking", "speaking", "followup"} {
+		d, f, a, _, _ := cmdTest(t)
+		b := &fakeBT{}
+		d.opt.Bluetooth = b
+		a.mu.Lock()
+		a.state = st
+		a.mu.Unlock()
+		say(d, "включи блютуз")
+		idle(t, f, a)
+		if g := b.got(); len(g) != 0 {
+			t.Fatalf("%s: bluetooth %v", st, g)
+		}
+	}
+}
+
+func TestBluetoothGroupSwitch(t *testing.T) {
+	d, f, a, _, _ := cmdTest(t)
+	b := &fakeBT{}
+	d.opt.Bluetooth = b
+	d.settings.Quick = QuickSettings{Disabled: map[string]bool{"bluetooth": true}}
+	say(d, "включи блютуз")
+	idle(t, f, a)
+	if g := b.got(); len(g) != 0 {
+		t.Fatalf("bluetooth %v", g)
+	}
+}
+
+func TestBluetoothDuringRing(t *testing.T) {
+	d, f, a, _, _ := cmdTest(t)
+	b := &fakeBT{}
+	d.opt.Bluetooth = b
+	d.opt.Ring = &fakeRing{on: true}
+	say(d, "включи блютуз")
+	idle(t, f, a)
+	if g := b.got(); len(g) != 0 {
+		t.Fatalf("bluetooth %v", g)
+	}
+}
+
+func TestBluetoothNilDoesNothing(t *testing.T) {
+	d, _, _, _, done := cmdTest(t)
+	say(d, "включи блютуз")
+	say(d, "выключи блютуз")
+	select {
+	case <-done:
+	case <-time.After(time.Second):
+		t.Fatal("action never finished")
+	}
+}
+
+func TestBluetoothGroupListed(t *testing.T) {
+	found := false
+	for _, g := range quickGroups {
+		found = found || g.id == "bluetooth"
+	}
+	if !found {
+		t.Fatal("no bluetooth group")
+	}
+	if !slices.Contains(stockCommandNames, "включи блютуз") || !slices.Contains(stockCommandNames, "выключи блютуз") {
+		t.Fatal("stock names")
 	}
 }

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"voice/internal/alarms"
+	"voice/internal/bt"
 	"voice/internal/daemon"
 	"voice/internal/input"
 	"voice/internal/judge"
@@ -38,6 +39,7 @@ func cmdRun(args []string) error {
 	var micCmd, hwCmd, gainFile, knob, muteSw, ledSock, leddURL, judgeKey, judgeModel string
 	var ac assistantConfig
 	var ycmdDir, wakeDir string
+	var btCmd, btEvents string
 	fs.StringVar(&opt.DataDir, "data", "/data/local/tmp/voice/data", "words and settings")
 	fs.StringVar(&micCmd, "mic-cmd", "sh /data/local/tmp/voice/mic.sh", "mic capture helper command")
 	fs.StringVar(&opt.Soloist, "soloist", "ws://127.0.0.1:9771", "Soloist WebSocket URL")
@@ -60,6 +62,8 @@ func cmdRun(args []string) error {
 	fs.StringVar(&ac.sounds, "sounds", "/data/local/tmp/voice/sounds", "stock phrases <name>.wav")
 	fs.StringVar(&wakeDir, "wake-dir", "/data/local/tmp/voice/yandex/activation", "Yandex's stock trigger words extracted from the firmware, one directory each")
 	fs.StringVar(&ycmdDir, "ycmd-dir", "/data/local/tmp/voice/yandex/command", "Yandex quick-command model extracted from the firmware by setup")
+	fs.StringVar(&btCmd, "bt-cmd", "sh /data/local/tmp/voice/btctl.sh", "root Bluetooth helper (BtCtl); empty = no Bluetooth")
+	fs.StringVar(&btEvents, "bt-events", "127.0.0.1:8782", "where the Bluetooth event app connects")
 	fs.Parse(args)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	opt.MicCmd = strings.Fields(micCmd)
@@ -122,19 +126,25 @@ func cmdRun(args []string) error {
 	// The daemon watches playback and volume changes from every source to
 	// tell when the user takes a voice command back; it is created last.
 	var dmn atomic.Pointer[daemon.Daemon]
+	// One music source at a time: Spotify through Soloist or the phone over
+	// Bluetooth; the daemon sees the playback of both.
+	src := &sources{keys: noKeys, onPlayback: func(status string) {
+		if d := dmn.Load(); d != nil {
+			d.ObservePlayback(status)
+		}
+	}}
 	var vol *volume.Sync
-	volReady := make(chan struct{})
+	// Events wait the few instants until src and vol are set up.
+	ready := make(chan struct{})
 	sol := soloist.Dial(ctx, opt.Soloist, func(e soloist.Event) {
-		if d := dmn.Load(); d != nil && (e.Type == "playback_state" || e.Type == "playback_changed") {
-			d.ObservePlayback(e.Status)
+		<-ready
+		if e.Type == "playback_state" || e.Type == "playback_changed" {
+			src.Soloist(e.Status)
 		}
-		select {
-		case <-volReady:
-			vol.OnEvent(e)
-		default:
-		}
+		vol.OnEvent(e)
 	})
 	defer sol.Close()
+	src.sol = sol
 	vol = volume.New(sol, filepath.Join(opt.DataDir, "volume"))
 	vol.Out = func(v int) {
 		out.set(v)
@@ -143,26 +153,47 @@ func cmdRun(args []string) error {
 		}
 	}
 	vol.Resumed = out.refresh
-	close(volReady)
+	close(ready)
 	go vol.Run(ctx)
-	opt.Actuator = actuator{sol, vol}
+	opt.Actuator = actuator{src, vol}
 
 	// The speaker and Spotify serve alarms even with no assistant to talk to.
 	spk := newSpeaker(strings.Fields(ac.speakerCmd), func() { out.refresh(vol.Volume()) })
 	defer spk.Close()
+
+	// The phone's side: music from a phone over Bluetooth. Its callbacks are
+	// all set before the helper's first restart or event can reach them.
+	var btTool tools.BluetoothState // never a nil *bt.Manager
+	if btCmd == "" {
+		log.Printf("bt: no -bt-cmd, Bluetooth is off")
+	} else {
+		helper := bt.NewHelper(strings.Fields(btCmd))
+		defer helper.Close()
+		src.keys = helperKeys(helper)
+		bm := bt.New(filepath.Join(opt.DataDir, "bluetooth.json"), helper, time.Now)
+		say := newBTSay(ac.sounds, spk)
+		defer say.Close()
+		bm.Say = say.Say
+		bm.OnLED = ledSend
+		connectPhone(bm, src, vol, func() {
+			if d := dmn.Load(); d != nil {
+				d.BluetoothChanged()
+			}
+		})
+		opt.Bluetooth, btTool = bm, bm
+		go bm.Run(ctx)
+		go listenBT(ctx, btEvents, bm.Event)
+	}
 	sp := spotifyapi.New(ac.spotifyToken, ac.spotifyDevice)
 	rng := &ringer{
-		sounds: filepath.Join(ac.sounds, "alarm"),
-		play:   spk.Play,
-		flush:  spk.Flush,
-		hold:   out.hold,
-		volume: vol.Volume,
-		playing: func() bool {
-			d := dmn.Load()
-			return d != nil && d.Playing()
-		},
-		pause:  sol.Pause,
-		resume: sol.Play,
+		sounds:  filepath.Join(ac.sounds, "alarm"),
+		play:    spk.Play,
+		flush:   spk.Flush,
+		hold:    out.hold,
+		volume:  vol.Volume,
+		playing: src.Playing,
+		pause:   src.Pause,
+		resume:  src.Play,
 		music: func(ctx context.Context, ring alarms.Ring) error {
 			p := tools.PlayMusic{S: sp, Radio: sol.PlayRadio, Shuffle: sol.SetShuffle}
 			if ring.Item != nil {
@@ -213,7 +244,7 @@ func cmdRun(args []string) error {
 			}
 			return nil
 		}
-		a := buildAssistant(ctx, ac, key, judgeModel, model, settings, wakeWords, opt.Actuator, sol, sp, spk, alm, vol, out, ledSend)
+		a := buildAssistant(ctx, ac, key, judgeModel, model, settings, wakeWords, opt.Actuator, sol, sp, spk, alm, vol, btTool, out.duck, src.Duck, ledSend)
 		rng.hush = a.session.Hush
 		opt.Assistant = a.session
 		opt.LiveModel = ac.liveModel
@@ -287,10 +318,10 @@ func loadStockWake(dir string) ([]daemon.WakeModel, string) {
 	return out, msg
 }
 
-// actuator sends transport commands to Soloist and volume steps to the
-// unified volume.
+// actuator sends transport commands to the current music source and volume
+// steps to the unified volume.
 type actuator struct {
-	*soloist.Client
+	*sources
 	vol *volume.Sync
 }
 

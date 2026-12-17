@@ -101,6 +101,9 @@ fi
     wait
 ) &
 
+# Bluetooth event app (org.librestation.bt): keep its service started; a repeat start is harmless
+( . $S/javaenv.sh; while true; do am startservice -n org.librestation.bt/.Events >/dev/null 2>&1; sleep 60; done ) &
+
 # LED daemon: clock, volume ring and carousel on the front panel
 supervise ledd $V/ledd -assets $V/assets -data $V/data -sock $V/ledd.sock &
 # voiced reaches Gemini through the same proxy (env runs it as is without one)

@@ -52,8 +52,8 @@ type builtAssistant struct {
 // model is the model for each turn; judgeModel is the client's fallback.
 func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel string, model func() string,
 	settings func() daemon.AssistantSettings, wakeWords func() []string,
-	act daemon.Actuator, sol *soloist.Client, sp *spotifyapi.Client, spk *speaker, alm *alarms.Manager, vol *volume.Sync, out *output,
-	led func(proto.Event)) builtAssistant {
+	act daemon.Actuator, sol *soloist.Client, sp *spotifyapi.Client, spk *speaker, alm *alarms.Manager, vol *volume.Sync,
+	bluetooth tools.BluetoothState, duckGain, duckPhone func(float64), led func(proto.Event)) builtAssistant {
 	link := newSpotifyLink(sp.Linked)
 	go link.run(ctx, spotifyLinkEvery)
 	music := func(t agent.Tool) agent.Tool { return then(t, link.Refresh) }
@@ -72,6 +72,7 @@ func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel stri
 		Shuffle:     sol.SetShuffle,
 		Seek:        sol.Seek,
 		Alarms:      alm,
+		Bluetooth:   bluetooth,
 	})}
 
 	if err := os.MkdirAll(c.piperOut, 0o755); err != nil {
@@ -95,7 +96,7 @@ func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel stri
 		Agent:  ag,
 		TTS:    ttsChooser(settings, key, piperHealth{piper, piperDown}),
 		Player: spk,
-		Duck:   out.duck,
+		Duck:   func(f float64) { duckGain(f); duckPhone(f) },
 		LED:    led,
 		Stock:  newStockSounds(c.sounds).Load,
 		Earcon: assistant.Earcon,

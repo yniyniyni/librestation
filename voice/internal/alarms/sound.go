@@ -9,6 +9,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/hajimehoshi/go-mp3"
 
@@ -74,6 +75,28 @@ func readSound(dir, name string) ([]int16, int, error) {
 	pcm, rate, err := guarded(func() ([]int16, int, error) { return decodeSound(dir, name) })
 	if err == nil && (len(pcm) == 0 || rate <= 0) {
 		err = fmt.Errorf("%d samples at %d Hz", len(pcm), rate)
+	}
+	return pcm, rate, err
+}
+
+// DecodeFile reads a sound file, an MP3 or a WAV by its extension, as mono PCM
+// and its rate. A broken file is an error, never a panic or an empty sound.
+func DecodeFile(path string) ([]int16, int, error) {
+	pcm, rate, err := guarded(func() ([]int16, int, error) {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return nil, 0, err
+		}
+		switch strings.ToLower(filepath.Ext(path)) {
+		case ".wav":
+			return wav.Decode(b)
+		case ".mp3":
+			return decodeMP3(b)
+		}
+		return nil, 0, fmt.Errorf("%s: only .wav and .mp3", filepath.Base(path))
+	})
+	if err == nil && (len(pcm) == 0 || rate <= 0) {
+		err = fmt.Errorf("%s: %d samples at %d Hz", filepath.Base(path), len(pcm), rate)
 	}
 	return pcm, rate, err
 }

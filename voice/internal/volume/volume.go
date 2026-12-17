@@ -15,10 +15,11 @@
 //     ("hw_master_volume=N") makes the Amlogic HAL write the TAS5825 controls;
 //     N follows the volume one to one.
 //
-// Sync only talks to Soloist: knob and voice steps send set_volume; a volume
-// that Soloist reports and we did not send (the Spotify slider) is adopted and
-// saved, never sent back, so there is no feedback loop. Every volume that
-// becomes current is handed to Out, which drives the amplifier and the gain.
+// Sync only talks to Soloist: knob and voice steps and the phone's slider
+// (Set) send set_volume; a volume that Soloist reports and we did not send
+// (the Spotify slider) is adopted and saved, never sent back, so there is no
+// feedback loop. Every volume that becomes current is handed to Out, which
+// drives the amplifier and the gain.
 package volume
 
 import (
@@ -179,7 +180,20 @@ func (s *Sync) Run(ctx context.Context) {
 func (s *Sync) Step(delta int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	v := min(max(s.cur+delta, 0), 100)
+	return s.toLocked(s.cur + delta)
+}
+
+// Set sets the volume to n, clamped to 0..100, and sends it like Step (the
+// phone's slider over Bluetooth). Like Step it fails while Soloist is
+// unreachable, and the volume stays.
+func (s *Sync) Set(n int) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.toLocked(n)
+}
+
+func (s *Sync) toLocked(n int) error {
+	v := min(max(n, 0), 100)
 	if v == s.cur && s.applied {
 		s.outLocked() // at the limit: the ring still answers
 		return nil

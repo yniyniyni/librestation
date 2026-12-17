@@ -37,6 +37,9 @@ var quickCommands = map[string]quickCommand{
 	"громче":    {"louder", "volume"},
 	"тише":      {"quieter", "volume"},
 	"продолжи":  {"play", "play"},
+	// Two-word commands of the model, named by its words joined with a space.
+	"включи блютуз":  {"bt_on", "bluetooth"},
+	"выключи блютуз": {"bt_off", "bluetooth"},
 }
 
 // quickGroups are the panel's switches in display order, with the words
@@ -47,6 +50,7 @@ var quickGroups = []struct{ id, words string }{
 	{"prev", "назад"},
 	{"volume", "громче, тише"},
 	{"play", "продолжи"},
+	{"bluetooth", "включи блютуз, выключи блютуз"},
 }
 
 // spotter is the Yandex recogniser as the daemon uses it (*ycmd.Spotter).
@@ -205,6 +209,8 @@ func (d *Daemon) onCommand(cmd string, conf float64) {
 		h.Action, action = "hush", "hush"
 	case state != "idle":
 		h.Debounced = true // a request or the reply: not a command
+	case q.group == "bluetooth":
+		action = q.action // idle: with or without music
 	case playing && q.action == "play":
 		h.Debounced = true // already playing
 	case playing:

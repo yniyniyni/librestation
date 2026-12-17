@@ -49,6 +49,7 @@ echo "building voiced, ledd"
 (cd "$here" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -o dist/voiced ./cmd/voiced)
 (cd "$here" && CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -buildvcs=false -o dist/ledd ./cmd/ledd)
 ANDROID_SDK="$sdk" sh "$here/mic/build.sh"
+ANDROID_SDK="$sdk" sh "$here/btapp/build.sh"
 
 ndk=${NDK:-}
 if [ -z "$ndk" ]; then
@@ -114,7 +115,7 @@ else
 fi
 
 for f in voice/dist/voiced voice/dist/ledd voice/dist/mic.dex voice/dist/negatives.bin \
-    voice/mic/mic.sh voice/mic/hwvol.sh; do
+    voice/mic/mic.sh voice/mic/hwvol.sh voice/mic/btctl.sh; do
     adb_cmd push "$here/../$f" "$stage/voice/"
 done
 # Stock phrases voiced plays when the network or Gemini fails. The stock
@@ -151,7 +152,7 @@ for f in $stage/voice/*; do mv -f \"\$f\" $voice_dir/; done
 for f in $stage/sounds/*; do if [ -f \"\$f\" ]; then mv -f \"\$f\" $voice_dir/sounds/; fi; done
 for f in $stage/soloist/*; do mv -f \"\$f\" $soloist_dir/; done
 rm -rf $stage"
-root_shell "chmod 755 $voice_dir/voiced $voice_dir/ledd $voice_dir/mic.sh $voice_dir/hwvol.sh $soloist_dir/soloist-service.sh $soloist_dir/setup-rootfs.sh $soloist_dir/chroot.sh $soloist_dir/start.sh $soloist_dir/stop.sh $soloist_dir/aaudio_pipe
+root_shell "chmod 755 $voice_dir/voiced $voice_dir/ledd $voice_dir/mic.sh $voice_dir/hwvol.sh $voice_dir/btctl.sh $soloist_dir/soloist-service.sh $soloist_dir/setup-rootfs.sh $soloist_dir/chroot.sh $soloist_dir/start.sh $soloist_dir/stop.sh $soloist_dir/aaudio_pipe
 chmod 644 $soloist_dir/javaenv.sh"
 
 # Stock LED assets (25x16 frames, fonts) are readable only as root.
@@ -169,6 +170,13 @@ EOF2
 adb_cmd push "$here/dist/ledd-assets.sh" "$base/ledd-assets.sh"
 root_shell "sh $base/ledd-assets.sh" || echo "warning: ledd asset copy failed, keeping existing assets"
 adb_cmd shell "rm -f $base/ledd-assets.sh"
+
+# Bluetooth event app: an ordinary APK, because a root app_process cannot receive
+# broadcasts. pm install -r works from the plain shell user. soloist-service.sh
+# keeps its service started; start it now too (harmless if already running).
+echo "installing org.librestation.bt"
+adb_cmd install -r "$here/dist/btapp.apk"
+adb_cmd shell am startservice -n org.librestation.bt/.Events
 
 root_shell "ls -l $voice_dir $soloist_dir"
 printf '%s\n' "deployed to $dev: voice=$voice_dir soloist=$soloist_dir"
