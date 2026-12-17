@@ -239,7 +239,13 @@ func cmdRun(args []string) error {
 			ap.OnActive = func(a bool) {
 				src.AirPlayActive(a)
 			}
+			ap.OnChange = func() {
+				if d := dmn.Load(); d != nil {
+					d.AirPlayChanged()
+				}
+			}
 			src.air = ap
+			opt.AirPlay = ap
 			apVolCh = make(chan int, 1)
 			go func() {
 				for {

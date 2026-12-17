@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"voice/internal/airplay"
 	"voice/internal/alarms"
 	"voice/internal/bt"
 
@@ -44,6 +45,8 @@ type Options struct {
 	// Bluetooth runs the "включи блютуз" / "выключи блютуз" quick commands;
 	// nil = they do nothing.
 	Bluetooth BluetoothControl
+	// AirPlay is what the panel configures; nil = AirPlay is off.
+	AirPlay AirPlayControl
 	// FindMusic chooses an alarm's music when it is set; nil = searched at the ring.
 	FindMusic func(ctx context.Context, query, kind string) (alarms.Music, error)
 	// Assistant runs the "assistant" word action and gets every audio block;
@@ -93,6 +96,15 @@ type BluetoothControl interface {
 	SetName(string) error
 	Forget(addr string) error
 	State() bt.State
+}
+
+// AirPlayControl is airplay.Manager as the panel and API use it.
+type AirPlayControl interface {
+	TurnOn() error
+	TurnOff() error
+	SetName(string) error
+	Disconnect() error
+	State() airplay.State
 }
 
 // runBluetooth runs a bt_on or bt_off action; never under d.mu.
