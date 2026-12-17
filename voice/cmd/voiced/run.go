@@ -18,6 +18,7 @@ import (
 	"syscall"
 	"time"
 
+	"voice/internal/airplay"
 	"voice/internal/alarms"
 	"voice/internal/bt"
 	"voice/internal/daemon"
@@ -40,6 +41,7 @@ func cmdRun(args []string) error {
 	var ac assistantConfig
 	var ycmdDir, wakeDir string
 	var btCmd, btEvents string
+	var apGainFile, apBin, apDBus, apConf, apChroot string
 	fs.StringVar(&opt.DataDir, "data", "/data/local/tmp/voice/data", "words and settings")
 	fs.StringVar(&micCmd, "mic-cmd", "sh /data/local/tmp/voice/mic.sh", "mic capture helper command")
 	fs.StringVar(&opt.Soloist, "soloist", "ws://127.0.0.1:9771", "Soloist WebSocket URL")
@@ -64,6 +66,11 @@ func cmdRun(args []string) error {
 	fs.StringVar(&ycmdDir, "ycmd-dir", "/data/local/tmp/voice/yandex/command", "Yandex quick-command model extracted from the firmware by setup")
 	fs.StringVar(&btCmd, "bt-cmd", "sh /data/local/tmp/voice/btctl.sh", "root Bluetooth helper (BtCtl); empty = no Bluetooth")
 	fs.StringVar(&btEvents, "bt-events", "127.0.0.1:8782", "where the Bluetooth event app connects")
+	fs.StringVar(&apGainFile, "airplay-gain-file", "/data/local/tmp/soloist/airplay-gain", "aaudio_pipe gain for AirPlay (duck/mute); empty = none")
+	fs.StringVar(&apBin, "airplay-bin", "/data/local/tmp/soloist/rootfs/opt/airplay/shairport-sync", "shairport-sync binary on the speaker; missing = AirPlay off")
+	fs.StringVar(&apDBus, "airplay-dbus", "/data/local/tmp/soloist/rootfs/run/dbus/system_bus_socket", "chroot D-Bus system socket for AirPlay")
+	fs.StringVar(&apConf, "airplay-conf", "/data/local/tmp/soloist/rootfs/etc/shairport-sync.conf", "shairport-sync config path")
+	fs.StringVar(&apChroot, "airplay-chroot", "/data/local/tmp/soloist/chroot.sh", "chroot launcher for AirPlay")
 	fs.Parse(args)
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	opt.MicCmd = strings.Fields(micCmd)
@@ -108,6 +115,9 @@ func cmdRun(args []string) error {
 	// Soloist's volume is the master (see package volume); the amplifier
 	// follows it and aaudio_pipe undoes Soloist's own attenuation.
 	out := newOutput(strings.Fields(hwCmd), gainFile)
+	if apGainFile != "" {
+		out.setAirplayGainFile(apGainFile)
+	}
 	var ledSend func(proto.Event)
 	if ledSock != "" {
 		sender := proto.NewSender(ledSock)
@@ -146,8 +156,25 @@ func cmdRun(args []string) error {
 	defer sol.Close()
 	src.sol = sol
 	vol = volume.New(sol, filepath.Join(opt.DataDir, "volume"))
+	var ap *airplay.Manager
+	var apVolCh chan int
 	vol.Out = func(v int) {
 		out.set(v)
+		if apVolCh != nil {
+			// Coalesce to the newest volume so vol.Out never blocks under vol.mu.
+			select {
+			case apVolCh <- v:
+			default:
+				select {
+				case <-apVolCh:
+				default:
+				}
+				select {
+				case apVolCh <- v:
+				default:
+				}
+			}
+		}
 		if d := dmn.Load(); d != nil {
 			d.ObserveVolume(v)
 		}
@@ -183,6 +210,51 @@ func cmdRun(args []string) error {
 		opt.Bluetooth, btTool = bm, bm
 		go bm.Run(ctx)
 		go listenBT(ctx, btEvents, bm.Event)
+	}
+	if apBin != "" {
+		if _, err := os.Stat(apBin); err != nil {
+			log.Printf("airplay: %s not found, AirPlay is off", apBin)
+		} else {
+			ap = airplay.New(airplay.Config{
+				DataPath: filepath.Join(opt.DataDir, "airplay.json"),
+				Bus:      airplay.NewDBusClient(apDBus),
+				Runner: airplay.NewProcRunner(airplay.ProcConfig{
+					Chroot:       apChroot,
+					ConfHostPath: apConf,
+				}),
+			})
+			ap.CurrentVolume = vol.Volume
+			ap.OnLED = ledSend
+			ap.OnVolume = func(v int) {
+				if err := vol.Set(v); err != nil {
+					log.Printf("airplay: volume: %v", err)
+				}
+			}
+			ap.OnPlaying = func(p bool) {
+				src.AirPlay(p)
+				if p {
+					out.refresh(vol.Volume())
+				}
+			}
+			ap.OnActive = func(a bool) {
+				src.AirPlayActive(a)
+			}
+			src.air = ap
+			apVolCh = make(chan int, 1)
+			go func() {
+				for {
+					select {
+					case <-ctx.Done():
+						return
+					case v := <-apVolCh:
+						if err := ap.SetVolume(v); err != nil {
+							log.Printf("airplay: push volume: %v", err)
+						}
+					}
+				}
+			}()
+			go ap.Run(ctx)
+		}
 	}
 	sp := spotifyapi.New(ac.spotifyToken, ac.spotifyDevice)
 	rng := &ringer{

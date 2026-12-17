@@ -561,3 +561,99 @@ func TestHelperKeys(t *testing.T) {
 		t.Fatal("helper error not returned")
 	}
 }
+
+type fakeAir struct {
+	mu    sync.Mutex
+	calls []string
+}
+
+func (f *fakeAir) rec(c string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.calls = append(f.calls, c)
+	return nil
+}
+func (f *fakeAir) Pause() error      { return f.rec("pause") }
+func (f *fakeAir) Play() error       { return f.rec("play") }
+func (f *fakeAir) Next() error       { return f.rec("next") }
+func (f *fakeAir) Prev() error       { return f.rec("prev") }
+func (f *fakeAir) Disconnect() error { return f.rec("disconnect") }
+func (f *fakeAir) got() []string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return append([]string(nil), f.calls...)
+}
+
+func TestSourcesThreeWaySwitching(t *testing.T) {
+	r := newSrcRig()
+	air := &fakeAir{}
+	r.s.air = air
+
+	r.s.Soloist("playing")
+	r.s.Phone(true)
+	r.settle(t)
+	if !reflect.DeepEqual(r.sol.got(), []string{"pause"}) {
+		t.Fatalf("soloist = %v, want [pause]", r.sol.got())
+	}
+	r.s.Soloist("paused")
+
+	// AirPlay starts: pauses phone (Spotify already paused).
+	r.s.AirPlay(true)
+	r.settle(t)
+	if r.s.current() != fromAirPlay || !r.s.Playing() {
+		t.Fatalf("current=%v playing=%v", r.s.current(), r.s.Playing())
+	}
+	if !reflect.DeepEqual(r.gotKeys(), []int{keyPause}) {
+		t.Fatalf("phone keys = %v, want [127]", r.gotKeys())
+	}
+
+	// Transport commands route to AirPlay.
+	if err := r.s.Next(); err != nil {
+		t.Fatal(err)
+	}
+	if err := r.s.Pause(); err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(air.got(), []string{"next", "pause"}) {
+		t.Fatalf("airplay calls = %v, want [next pause]", air.got())
+	}
+
+	// Soloist takes over: drops AirPlay session and switches routing back.
+	r.s.Soloist("playing")
+	r.settle(t)
+	if r.s.current() != fromSoloist {
+		t.Fatalf("current = %v, want fromSoloist", r.s.current())
+	}
+	if got := air.got(); len(got) != 3 || got[2] != "disconnect" {
+		t.Fatalf("airplay calls = %v, want trailing disconnect", got)
+	}
+}
+
+func TestSourcesAirPlayTakeoverByPhoneAndGone(t *testing.T) {
+	r := newSrcRig()
+	air := &fakeAir{}
+	r.s.air = air
+
+	r.s.AirPlay(true)
+	r.s.Duck(0.2) // AirPlay uses gain ducking, not Pause
+	r.settle(t)
+	if len(air.got()) != 0 {
+		t.Fatalf("duck sent commands to AirPlay: %v", air.got())
+	}
+
+	// Phone starts: drops AirPlay session.
+	r.s.Phone(true)
+	r.settle(t)
+	if !reflect.DeepEqual(air.got(), []string{"disconnect"}) || r.s.current() != fromPhone {
+		t.Fatalf("air=%v current=%v", air.got(), r.s.current())
+	}
+
+	// Phone stops, AirPlay plays then disconnects: routing returns to Spotify.
+	r.s.Phone(false)
+	r.s.AirPlay(true)
+	r.s.AirPlayGone()
+	r.settle(t)
+	if r.s.current() != fromSoloist || r.s.Playing() {
+		t.Fatalf("after AirPlayGone: current=%v playing=%v", r.s.current(), r.s.Playing())
+	}
+}

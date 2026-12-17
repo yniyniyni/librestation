@@ -32,7 +32,17 @@ type source int
 const (
 	fromSoloist source = iota
 	fromPhone
+	fromAirPlay
 )
+
+// airplayCtl is the session/transport part of airplay.Manager.
+type airplayCtl interface {
+	Pause() error
+	Play() error
+	Next() error
+	Prev() error
+	Disconnect() error
+}
 
 // resumeWait is how long a resume sent to the phone counts as playing while
 // the phone has not answered it.
@@ -47,22 +57,25 @@ var resumeWait = 5 * time.Second
 type sources struct {
 	sol  soloistCtl
 	keys func(code int) error // a media key to the phone
-	// onPlayback gets the playback of both: "playing" while either plays
-	// (a phone paused for the assistant counts, as ducked Spotify plays on),
+	air  airplayCtl
+	// onPlayback gets the playback of all sources: "playing" while any plays
+	// (a phone paused for the assistant counts, as ducked Spotify/AirPlay play on),
 	// else the status of the last source to report. It is called with the
 	// lock held, to keep the order, and must not block.
 	onPlayback func(status string)
 
-	mu        sync.Mutex
-	solStatus string // Soloist's status; buffering keeps the previous one
-	phone     bool   // the phone plays
-	last      source // where the commands go
-	lastSaid  source // the last source to report, for the combined status
-	ducked    bool   // the phone is paused for the assistant, by us
-	resuming  int    // >0: the duck's resume is on its way to the phone (its number)
-	resumes   int
-	queue     []func()
-	draining  bool
+	mu         sync.Mutex
+	solStatus  string // Soloist's status; buffering keeps the previous one
+	phone      bool   // the phone plays
+	airActive  bool   // an AirPlay session is open
+	airPlaying bool   // AirPlay is playing
+	last       source // where the commands go
+	lastSaid   source // the last source to report, for the combined status
+	ducked     bool   // the phone is paused for the assistant, by us
+	resuming   int    // >0: the duck's resume is on its way to the phone (its number)
+	resumes    int
+	queue      []func()
+	draining   bool
 }
 
 func (s *sources) solPlaying() bool { return s.solStatus == "playing" }
@@ -86,9 +99,14 @@ func (s *sources) Soloist(status string) {
 	if started {
 		s.last = fromSoloist
 		pause := s.phoneOnLocked()
+		dropAir := s.air != nil && (s.airPlaying || s.airActive)
 		s.ducked, s.resuming = false, 0 // Spotify took over: the phone stays paused
+		s.airPlaying, s.airActive = false, false
 		if pause {
 			s.goLocked(func() { s.key(keyPause) })
+		}
+		if dropAir {
+			s.goLocked(s.dropAirPlay)
 		}
 	}
 	s.reportLocked()
@@ -105,12 +123,17 @@ func (s *sources) Phone(playing bool) {
 	s.lastSaid = fromPhone
 	if started {
 		s.last = fromPhone
+		dropAir := s.air != nil && (s.airPlaying || s.airActive)
+		s.airPlaying, s.airActive = false, false
 		if s.solPlaying() {
 			s.goLocked(func() {
 				if err := s.sol.Pause(); err != nil {
 					log.Printf("sources: pause Spotify for the phone: %v", err)
 				}
 			})
+		}
+		if dropAir {
+			s.goLocked(s.dropAirPlay)
 		}
 	}
 	s.reportLocked()
@@ -129,26 +152,94 @@ func (s *sources) PhoneGone() {
 	s.reportLocked()
 }
 
+// AirPlayActive tracks whether an AirPlay session is connected.
+func (s *sources) AirPlayActive(active bool) {
+	s.mu.Lock()
+	s.airActive = active
+	s.mu.Unlock()
+	if !active {
+		s.AirPlayGone()
+	}
+}
+
+// AirPlay takes AirPlay playback changes. Starting AirPlay pauses Spotify and
+// any playing Bluetooth phone.
+func (s *sources) AirPlay(playing bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	started := playing && !s.airPlaying
+	s.airPlaying = playing
+	if playing {
+		s.airActive = true
+	}
+	s.lastSaid = fromAirPlay
+	if started {
+		s.last = fromAirPlay
+		pausePhone := s.phoneOnLocked()
+		s.ducked, s.resuming = false, 0
+		if s.solPlaying() {
+			s.goLocked(func() {
+				if err := s.sol.Pause(); err != nil {
+					log.Printf("sources: pause Spotify for AirPlay: %v", err)
+				}
+			})
+		}
+		if pausePhone {
+			s.goLocked(func() { s.key(keyPause) })
+		}
+	}
+	s.reportLocked()
+}
+
+// AirPlayGone clears an ended AirPlay session and returns command routing to
+// the phone (if playing) or Spotify.
+func (s *sources) AirPlayGone() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.last != fromAirPlay && !s.airActive && !s.airPlaying {
+		return
+	}
+	s.airActive = false
+	s.airPlaying = false
+	if s.last == fromAirPlay {
+		if s.phoneOnLocked() {
+			s.last = fromPhone
+		} else {
+			s.last = fromSoloist
+		}
+	}
+	s.reportLocked()
+}
+
+func (s *sources) dropAirPlay() {
+	if s.air == nil {
+		return
+	}
+	if err := s.air.Disconnect(); err != nil {
+		log.Printf("sources: drop AirPlay session: %v", err)
+	}
+}
+
 func (s *sources) reportLocked() {
 	if s.onPlayback == nil {
 		return
 	}
 	st := s.solStatus
 	switch {
-	case s.phoneOnLocked() || s.ducked || s.solPlaying():
+	case s.phoneOnLocked() || s.ducked || s.solPlaying() || s.airPlaying:
 		st = "playing"
-	case s.lastSaid == fromPhone:
+	case s.lastSaid == fromPhone || s.lastSaid == fromAirPlay:
 		st = "paused"
 	}
 	s.onPlayback(st)
 }
 
-// Playing tells whether either source plays; a resume on its way to the phone
+// Playing tells whether any source plays; a resume on its way to the phone
 // counts.
 func (s *sources) Playing() bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.phoneOnLocked() || s.solPlaying()
+	return s.phoneOnLocked() || s.solPlaying() || s.airPlaying
 }
 
 func (s *sources) current() source {
@@ -169,13 +260,33 @@ func (s *sources) Prev() error  { return s.command(keyPrev, s.sol.Prev) }
 func (s *sources) command(code int, sol func() error) error {
 	done := make(chan error, 1)
 	s.mu.Lock()
-	if s.last == fromPhone {
+	switch s.last {
+	case fromPhone:
 		if s.ducked || s.resuming > 0 {
 			s.ducked, s.resuming = false, 0
 			s.reportLocked()
 		}
 		s.goLocked(func() { done <- s.keys(code) })
-	} else {
+	case fromAirPlay:
+		if s.air == nil {
+			s.goLocked(func() { done <- sol() })
+		} else {
+			var fn func() error
+			switch code {
+			case keyPause:
+				fn = s.air.Pause
+			case keyPlay:
+				fn = s.air.Play
+			case keyNext:
+				fn = s.air.Next
+			case keyPrev:
+				fn = s.air.Prev
+			default:
+				fn = sol
+			}
+			s.goLocked(func() { done <- fn() })
+		}
+	default:
 		s.goLocked(func() { done <- sol() })
 	}
 	s.mu.Unlock()

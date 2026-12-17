@@ -29,8 +29,9 @@ const duckGain = 0.2
 // written at once, the amplifier is walked to the new volume 1% at a time by a
 // long-running helper (`hwvol.sh -`, one value per stdin line).
 type output struct {
-	hwCmd    []string
-	gainFile string
+	hwCmd           []string
+	gainFile        string
+	airplayGainFile string
 
 	gainMu sync.Mutex // serialises gain-file writes with the state they derive from
 
@@ -49,6 +50,17 @@ type output struct {
 
 func newOutput(hwCmd []string, gainFile string) *output {
 	return &output{hwCmd: hwCmd, gainFile: gainFile, target: -1, user: -1, held: -1, prev: -1, duckF: 1, force: true, wake: make(chan struct{}, 1)}
+}
+
+func (o *output) setAirplayGainFile(path string) {
+	o.gainMu.Lock()
+	defer o.gainMu.Unlock()
+	o.airplayGainFile = path
+	o.mu.Lock()
+	f := o.duckF
+	held := o.held >= 0
+	o.mu.Unlock()
+	o.writeAirplayGainLocked(f, held)
 }
 
 // set is volume.Sync.Out: it must not block.
@@ -91,9 +103,29 @@ func (o *output) duck(f float64) {
 	o.mu.Lock()
 	o.duckF = f
 	v := o.prev
+	held := o.held >= 0
 	o.mu.Unlock()
 	if v >= 0 {
 		o.writeGain(v, f)
+	}
+	o.writeAirplayGainLocked(f, held)
+}
+
+func (o *output) writeAirplayGainLocked(f float64, held bool) {
+	if o.airplayGainFile == "" {
+		return
+	}
+	if held {
+		f = 0
+	}
+	g := strconv.FormatFloat(f, 'g', 8, 64)
+	tmp := o.airplayGainFile + ".tmp"
+	err := os.WriteFile(tmp, []byte(g+"\n"), 0o644)
+	if err == nil {
+		err = os.Rename(tmp, o.airplayGainFile)
+	}
+	if err != nil {
+		log.Printf("airplay gain: %v", err)
 	}
 }
 
@@ -118,6 +150,7 @@ func (o *output) writeGain(v int, f float64) {
 // v lets it go back to the volume. The volume itself is not touched: it is what
 // comes back, and what Spotify and the panel keep seeing.
 func (o *output) hold(v int) {
+	o.gainMu.Lock()
 	o.mu.Lock()
 	o.held = v
 	if v >= 0 {
@@ -125,7 +158,10 @@ func (o *output) hold(v int) {
 	} else if o.user >= 0 {
 		o.target = o.user
 	}
+	f := o.duckF
 	o.mu.Unlock()
+	o.writeAirplayGainLocked(f, v >= 0)
+	o.gainMu.Unlock()
 	select {
 	case o.wake <- struct{}{}:
 	default:
