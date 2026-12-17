@@ -466,13 +466,59 @@ func TestSetClamps(t *testing.T) {
 	}
 }
 
-func TestSetFailsWhileSoloistIsDown(t *testing.T) {
-	s, f, _ := newSync(t, "15")
+func TestSetAndStepWorkWhileSoloistDown(t *testing.T) {
+	s, f, path := newSync(t, "15")
+	var out []int
+	s.Out = func(v int) { out = append(out, v) }
+	f.mu.Lock()
 	f.err = errors.New("down")
-	if err := s.Set(40); err == nil {
-		t.Fatal("no error")
+	f.mu.Unlock()
+
+	if err := s.Set(40); err != nil {
+		t.Fatalf("Set while Soloist down: %v", err)
 	}
-	if s.Volume() != 15 {
-		t.Errorf("volume %d", s.Volume())
+	if err := s.Step(5); err != nil {
+		t.Fatalf("Step while Soloist down: %v", err)
+	}
+	if s.Volume() != 45 {
+		t.Fatalf("volume = %d, want 45", s.Volume())
+	}
+	if !equal(out, []int{40, 45}) {
+		t.Fatalf("out = %v, want [40 45]", out)
+	}
+	if got := saved(t, path); got != "45" {
+		t.Fatalf("saved %q, want 45", got)
+	}
+
+	// Stale report before Soloist reconnects must not overwrite local volume.
+	s.OnEvent(vol(15))
+	if s.Volume() != 45 {
+		t.Fatalf("stale event changed volume to %d", s.Volume())
+	}
+
+	// Once Soloist is back, EventConnected syncs the local volume to it.
+	f.mu.Lock()
+	f.err = nil
+	f.mu.Unlock()
+	s.OnEvent(soloist.Event{Type: soloist.EventConnected})
+	deadline := time.Now().Add(2 * time.Second)
+	for len(f.got()) < 2 && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	if got := f.got(); len(got) != 2 || got[1] != 45 {
+		t.Fatalf("sets after reconnect = %v, want [15 45]", got)
+	}
+}
+
+func TestNilSetterWorksLocally(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "volume")
+	s := New(nil, path)
+	var out []int
+	s.Out = func(v int) { out = append(out, v) }
+	if err := s.Set(33); err != nil {
+		t.Fatalf("Set with nil setter: %v", err)
+	}
+	if s.Volume() != 33 || !equal(out, []int{33}) || saved(t, path) != "33" {
+		t.Fatalf("vol=%d out=%v saved=%q", s.Volume(), out, saved(t, path))
 	}
 }

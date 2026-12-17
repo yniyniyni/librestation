@@ -96,11 +96,12 @@ type Sync struct {
 	retry        time.Duration
 	resumeDelays []time.Duration
 
-	mu       sync.Mutex
-	cur      int
-	knobStep int
-	applied  bool
-	inflight []sent
+	mu           sync.Mutex
+	cur          int
+	knobStep     int
+	applied      bool // synced to Soloist
+	localApplied bool // emitted to Out at least once
+	inflight     []sent
 	paused   bool // playback stopped since it last played
 	active   bool // the device is the active one
 	activeAt time.Time
@@ -154,14 +155,19 @@ func (s *Sync) Volume() int {
 	return s.cur
 }
 
-// Apply sends the start volume to Soloist once. Later calls do nothing.
+// Apply emits the start volume locally once and sends it to Soloist.
+// Returns an error only if Soloist is configured and unreachable (for Run retries).
 func (s *Sync) Apply() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.applied {
+	if !s.localApplied {
+		s.localApplied = true
+		s.outLocked()
+	}
+	if s.applied || s.set == nil {
 		return nil
 	}
-	return s.sendLocked(s.cur)
+	return s.pushSoloistLocked(s.cur)
 }
 
 // Run applies the start volume, retrying while Soloist is unreachable, then
@@ -183,9 +189,8 @@ func (s *Sync) Step(delta int) error {
 	return s.toLocked(s.cur + delta)
 }
 
-// Set sets the volume to n, clamped to 0..100, and sends it like Step (the
-// phone's slider over Bluetooth). Like Step it fails while Soloist is
-// unreachable, and the volume stays.
+// Set sets the volume to n, clamped to 0..100, applying locally and syncing to
+// Soloist when reachable.
 func (s *Sync) Set(n int) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -194,11 +199,20 @@ func (s *Sync) Set(n int) error {
 
 func (s *Sync) toLocked(n int) error {
 	v := min(max(n, 0), 100)
-	if v == s.cur && s.applied {
-		s.outLocked() // at the limit: the ring still answers
+	same := v == s.cur
+	if !same {
+		s.cur = v
+		s.save()
+	}
+	s.localApplied = true
+	s.outLocked()
+	if s.set == nil || (same && s.applied) {
 		return nil
 	}
-	return s.sendLocked(v)
+	if err := s.pushSoloistLocked(v); err != nil {
+		s.applied = false
+	}
+	return nil
 }
 
 // Key handles a knob key press: PAGEUP louder, PAGEDOWN quieter.
@@ -269,10 +283,10 @@ func (s *Sync) OnEvent(e soloist.Event) {
 // reports until then is its --initial-volume, which must not become ours.
 func (s *Sync) reapply() {
 	s.mu.Lock()
-	again := s.applied
 	s.applied = false
+	need := s.set != nil && s.localApplied
 	s.mu.Unlock()
-	if again {
+	if need {
 		go s.Run(context.Background()) // ends as soon as it is sent
 	}
 }
@@ -315,7 +329,7 @@ func (s *Sync) outLocked() {
 	}
 }
 
-func (s *Sync) sendLocked(v int) error {
+func (s *Sync) pushSoloistLocked(v int) error {
 	if err := s.set.SetVolume(v); err != nil {
 		return err
 	}
@@ -324,11 +338,6 @@ func (s *Sync) sendLocked(v int) error {
 		s.inflight = s.inflight[1:]
 	}
 	s.inflight = append(s.inflight, sent{v, s.now()})
-	if v != s.cur {
-		s.cur = v
-		s.save()
-	}
-	s.outLocked()
 	return nil
 }
 
