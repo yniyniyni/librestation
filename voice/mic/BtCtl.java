@@ -1,12 +1,10 @@
 import android.bluetooth.BluetoothAdapter;
 import android.bluetooth.BluetoothDevice;
-import android.hardware.input.InputManager;
+import android.content.ComponentName;
 import android.media.MediaCodec;
 import android.media.MediaExtractor;
 import android.media.MediaFormat;
-import android.os.SystemClock;
-import android.view.InputDevice;
-import android.view.KeyCharacterMap;
+import android.os.IBinder;
 import android.view.KeyEvent;
 import java.io.BufferedReader;
 import java.io.File;
@@ -32,7 +30,7 @@ import java.util.Set;
  *   forget <addr>       remove the bond
  *   confirm <addr>    accept a pairing request
  *   decode <in> <out>   audio file (e.g. Opus) to 16-bit PCM WAV
- *   key <code>          KeyEvent down+up injected like `input keyevent` (media keys)
+ *   key <code>          media transport command on the Bluetooth A2DP sink MediaSession
  */
 public class BtCtl {
     static BluetoothAdapter adapter;
@@ -128,24 +126,80 @@ public class BtCtl {
         }
     }
 
-    static Method injectInput;
+    static Class<?> sessionControllerClass, sessionCallbackClass;
+    static Method getService, sessionManagerAsInterface, getSessions,
+            sessionControllerAsInterface, getPackageName, getTag;
 
-    // key injects KEY down then up with the synchronous mode, as `input keyevent`
-    // does; the media session service routes it to the A2DP sink's session.
+    // Sends a transport command directly to the com.android.bluetooth MediaSession.
+    // InputManager key injection is dropped because Media button session is null for A2DP sink.
     static String key(int code) throws Exception {
-        Object im = InputManager.class.getMethod("getInstance").invoke(null);
-        if (injectInput == null) {
-            injectInput = InputManager.class.getMethod("injectInputEvent",
-                    android.view.InputEvent.class, int.class);
+        String action;
+        switch (code) {
+            case KeyEvent.KEYCODE_MEDIA_PLAY:
+                action = "play";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PAUSE:
+                action = "pause";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_NEXT:
+                action = "next";
+                break;
+            case KeyEvent.KEYCODE_MEDIA_PREVIOUS:
+                action = "previous";
+                break;
+            default:
+                return err("unsupported media key: " + code);
         }
-        long now = SystemClock.uptimeMillis();
-        boolean ok = true;
-        for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
-            KeyEvent e = new KeyEvent(now, SystemClock.uptimeMillis(), action, code, 0, 0,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, 0, InputDevice.SOURCE_KEYBOARD);
-            ok &= (Boolean) injectInput.invoke(im, e, 2);
+        if (getService == null) {
+            Class<?> smStub = Class.forName("android.media.session.ISessionManager$Stub");
+            sessionManagerAsInterface = smStub.getMethod("asInterface", IBinder.class);
+            Class<?> sm = Class.forName("android.media.session.ISessionManager");
+            getSessions = sm.getMethod("getSessions", ComponentName.class, int.class);
+            Class<?> scStub = Class.forName("android.media.session.ISessionController$Stub");
+            sessionControllerAsInterface = scStub.getMethod("asInterface", IBinder.class);
+            Class<?> sc = Class.forName("android.media.session.ISessionController");
+            sessionCallbackClass = Class.forName("android.media.session.ISessionControllerCallback");
+            getPackageName = sc.getMethod("getPackageName");
+            getTag = sc.getMethod("getTag");
+            sessionControllerClass = sc;
+            getService = Class.forName("android.os.ServiceManager")
+                    .getMethod("getService", String.class);
         }
-        return result(ok);
+        IBinder binder = (IBinder) getService.invoke(null, "media_session");
+        if (binder == null) return err("media_session service unavailable");
+        Object sm = sessionManagerAsInterface.invoke(null, binder);
+        List<?> sessions = (List<?>) getSessions.invoke(sm, null, 0);
+        if (sessions == null) return err("no active bluetooth media session");
+        Object target = null;
+        for (Object item : sessions) {
+            Object ctrl = (item instanceof IBinder)
+                    ? sessionControllerAsInterface.invoke(null, (IBinder) item)
+                    : item;
+            if (ctrl == null) continue;
+            if ("com.android.bluetooth".equals(getPackageName.invoke(ctrl))
+                    || "A2dpMediaBrowserService".equals(getTag.invoke(ctrl))) {
+                target = ctrl;
+                break;
+            }
+        }
+        if (target == null) return err("no active bluetooth media session");
+        for (Method m : sessionControllerClass.getMethods()) {
+            if (!m.getName().equals(action)) continue;
+            Class<?>[] pt = m.getParameterTypes();
+            if (pt.length == 0) {
+                m.invoke(target);
+                return "{\"ok\":true}";
+            }
+            if (pt.length == 1 && pt[0] == String.class) {
+                m.invoke(target, "com.android.shell");
+                return "{\"ok\":true}";
+            }
+            if (pt.length == 2 && pt[0] == String.class && pt[1] == sessionCallbackClass) {
+                m.invoke(target, "com.android.shell", null);
+                return "{\"ok\":true}";
+            }
+        }
+        return err("no transport method: " + action);
     }
 
     static String off() throws Exception {

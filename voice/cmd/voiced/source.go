@@ -255,8 +255,8 @@ func (s *sources) idle() bool {
 	return !s.draining
 }
 
-// helperKeys sends media keys through the root Bluetooth helper, which has
-// the Java environment that a bare `input keyevent` lacks under mysudo.
+// helperKeys sends media commands through the root Bluetooth helper, which controls
+// the A2DP sink MediaSession directly (bare input keyevent is dropped when Media button session is null).
 func helperKeys(c bt.Ctl) func(code int) error {
 	return func(code int) error {
 		r, err := c.Do(fmt.Sprintf("key %d", code))
