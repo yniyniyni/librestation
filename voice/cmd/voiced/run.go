@@ -39,7 +39,7 @@ func cmdRun(args []string) error {
 	var opt daemon.Options
 	var micCmd, hwCmd, gainFile, knob, muteSw, ledSock, leddURL, judgeKey, judgeModel string
 	var ac assistantConfig
-	var ycmdDir, wakeDir string
+	var ycmdDir, wakeDir, vadDir string
 	var btCmd, btEvents string
 	var apGainFile, apBin, apDBus, apConf, apChroot string
 	fs.StringVar(&opt.DataDir, "data", "/data/local/tmp/voice/data", "words and settings")
@@ -64,6 +64,7 @@ func cmdRun(args []string) error {
 	fs.StringVar(&ac.sounds, "sounds", "/data/local/tmp/voice/sounds", "stock phrases <name>.wav")
 	fs.StringVar(&wakeDir, "wake-dir", "/data/local/tmp/voice/yandex/activation", "Yandex's stock trigger words extracted from the firmware, one directory each")
 	fs.StringVar(&ycmdDir, "ycmd-dir", "/data/local/tmp/voice/yandex/command", "Yandex quick-command model extracted from the firmware by setup")
+	fs.StringVar(&vadDir, "vad-dir", "/data/local/tmp/voice/yandex/vad", "Yandex neural VAD model extracted from the firmware by setup")
 	fs.StringVar(&btCmd, "bt-cmd", "sh /data/local/tmp/voice/btctl.sh", "root Bluetooth helper (BtCtl); empty = no Bluetooth")
 	fs.StringVar(&btEvents, "bt-events", "127.0.0.1:8782", "where the Bluetooth event app connects")
 	fs.StringVar(&apGainFile, "airplay-gain-file", "/data/local/tmp/soloist/airplay-gain", "aaudio_pipe gain for AirPlay (duck/mute); empty = none")
@@ -108,6 +109,17 @@ func cmdRun(args []string) error {
 	}
 
 	opt.Wake, opt.WakeErr = loadStockWake(wakeDir)
+
+	var vadModel *ycmd.VADModel
+	if vm, err := ycmd.LoadVAD(vadDir); err != nil {
+		log.Printf("vad: %v; using energy VAD", err)
+	} else {
+		vadModel = vm
+		log.Printf("vad: model %s (threshold %.2f, lookahead %d ms)", vm.Version, vm.Threshold, vm.Lookahead()*10)
+		if vm.Version != ycmd.TestedVADVersion {
+			log.Printf("vad: warning: model %q is not the tested %q", vm.Version, ycmd.TestedVADVersion)
+		}
+	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -322,7 +334,7 @@ func cmdRun(args []string) error {
 			}
 			return nil
 		}
-		a := buildAssistant(ctx, ac, key, judgeModel, model, settings, wakeWords, opt.Actuator, sol, sp, spk, alm, vol, btTool, out.duck, src.Duck, ledSend)
+		a := buildAssistant(ctx, ac, key, judgeModel, model, settings, wakeWords, opt.Actuator, sol, sp, spk, alm, vol, btTool, out.duck, src.Duck, ledSend, vadModel)
 		rng.hush = a.session.Hush
 		opt.Assistant = a.session
 		opt.LiveModel = ac.liveModel

@@ -93,6 +93,8 @@ func steps() []step {
 			ask: "Достать модель быстрых команд из прошивки колонки?"},
 		{name: "Готовые слова «Алиса» и «Яндекс»", optional: true, check: checkWake, fix: fixWake,
 			ask: "Достать модели этих слов из прошивки колонки? Включаются в панели, в разделе «Слова»"},
+		{name: "Нейросетевой детектор речи (VAD)", optional: true, check: checkVAD, fix: fixVAD,
+			ask: "Достать модель детектора речи (VAD) из прошивки колонки? Улучшает определение конца фразы и перебивания."},
 		{name: "Мелодии будильника", optional: true, check: checkAlarmSounds, fix: fixAlarmSounds,
 			ask: "Достать мелодии будильника и таймера из прошивки колонки? Без них звенит простой встроенный сигнал."},
 		{name: "Звуки Bluetooth", optional: true, check: checkBTSounds, fix: fixBTSounds,
@@ -509,17 +511,21 @@ func fixIOSDK(e *env) error {
 	return err
 }
 
-// The stock quick-command model ships in the firmware; it is taken from the
-// user's own speaker and is not kept in the repository.
+// The stock quick-command and VAD models ship in the firmware; they are taken
+// from the user's own speaker and are not kept in the repository.
 const (
 	ycmdAPK = "/system/priv-app/ServicesIosdk/ServicesIosdk.apk"
 	ycmdDir = voiceDir + "/yandex/command"
+	ycmdAPKDir = "assets/quark/spotter_models/command"
+	vadDir  = voiceDir + "/yandex/vad"
+	vadAPKDir  = "assets/quark/spotter_models/vad"
 	// ycmdTmp is where the APK is unpacked: this busybox unzip has no -j, so
 	// the files come out under their paths in the archive.
 	ycmdTmp = voiceDir + "/yandex/.ycmd-tmp"
 )
 
 var ycmdFiles = []string{"acoustic_model.nnet", "flags.txt", "words.txt"}
+var vadFiles = []string{"acoustic_model.nnet", "flags.txt", "words.txt"}
 
 // loadYcmd checks on the host that the model in dir reads; tests replace it.
 var loadYcmd = func(dir string) error {
@@ -527,12 +533,16 @@ var loadYcmd = func(dir string) error {
 	return err
 }
 
-// checkYcmd: the three files are on the speaker and the model reads (they
-// are pulled, about 700 KB, and loaded here as voiced would).
-func checkYcmd(e *env) (bool, string, error) {
+// loadVAD checks on the host that the VAD model in dir reads; tests replace it.
+var loadVAD = func(dir string) error {
+	_, err := ycmd.LoadVAD(dir)
+	return err
+}
+
+func checkFirmwareModel(e *env, remoteDir string, files []string, load func(string) error) (bool, string, error) {
 	var tests []string
-	for _, f := range ycmdFiles {
-		tests = append(tests, "test -s "+ycmdDir+"/"+f)
+	for _, f := range files {
+		tests = append(tests, "test -s "+remoteDir+"/"+f)
 	}
 	if ok, err := e.d.RootOK(strings.Join(tests, "\n")); !ok || err != nil {
 		return ok, "", err
@@ -542,24 +552,24 @@ func checkYcmd(e *env) (bool, string, error) {
 		return false, "", err
 	}
 	defer os.RemoveAll(tmp)
-	for _, f := range ycmdFiles {
-		if err := e.d.Pull(ycmdDir+"/"+f, filepath.Join(tmp, f)); err != nil {
+	for _, f := range files {
+		if err := e.d.Pull(remoteDir+"/"+f, filepath.Join(tmp, f)); err != nil {
 			return false, "не удалось скачать модель с колонки: " + err.Error(), nil
 		}
 	}
-	if err := loadYcmd(tmp); err != nil {
+	if err := load(tmp); err != nil {
 		return false, "модель не читается: " + err.Error(), nil
 	}
 	return true, "", nil
 }
 
-func fixYcmd(e *env) error {
+func fixFirmwareModel(e *env, apkDir, remoteDir string, files []string, load func(string) error, noAPKMsg, noModelMsg string) error {
 	have, err := e.d.RootOK("test -f " + ycmdAPK)
 	if err != nil {
 		return err
 	}
 	if !have {
-		return fmt.Errorf("в прошивке нет ServicesIosdk.apk — быстрые команды Яндекса недоступны")
+		return fmt.Errorf("в прошивке нет ServicesIosdk.apk — %s", noAPKMsg)
 	}
 	// The speaker has no unzip of its own; busybox does, without -j. The temp
 	// dir is cleared before and after, whether or not unpacking worked.
@@ -567,27 +577,27 @@ func fixYcmd(e *env) error {
 	// This busybox extracts the matches, then dies on the APK's later records
 	// ("invalid zip magic", exit 1): unzip's status says nothing, the files do.
 	var mvs strings.Builder
-	for _, f := range ycmdFiles {
-		fmt.Fprintf(&mvs, " && mv %s/assets/quark/spotter_models/command/%s %s/", ycmdTmp, f, ycmdDir)
+	for _, f := range files {
+		fmt.Fprintf(&mvs, " && mv %s/%s/%s %s/", ycmdTmp, apkDir, f, remoteDir)
 	}
 	script := fmt.Sprintf(`rm -rf %[1]s
 mkdir -p %[1]s %[2]s
 rc=0
-{ /vendor/xbin/busybox unzip -o %[3]s 'assets/quark/spotter_models/command/*' -d %[1]s || true; }
-{ true%[4]s; } || rc=1
+{ /vendor/xbin/busybox unzip -o %[3]s '%[4]s/*' -d %[1]s || true; }
+{ true%[5]s; } || rc=1
 rm -rf %[1]s
-chmod -R a+rX %[5]s/yandex
-[ $rc -eq 0 ]`, ycmdTmp, ycmdDir, ycmdAPK, mvs.String(), voiceDir)
+chmod -R a+rX %[6]s/yandex
+[ $rc -eq 0 ]`, ycmdTmp, remoteDir, ycmdAPK, apkDir, mvs.String(), voiceDir)
 	if _, err := e.d.Root(script); err != nil {
 		return err
 	}
 	// An APK of another layout matches nothing and unzip still succeeds.
-	if ok, detail, err := checkYcmd(e); err != nil {
+	if ok, detail, err := checkFirmwareModel(e, remoteDir, files, load); err != nil {
 		return err
 	} else if !ok && detail != "" {
 		return fmt.Errorf("%s — другая версия прошивки?", detail)
 	} else if !ok {
-		return fmt.Errorf("в APK нет модели быстрых команд (%s) — другая версия прошивки?", strings.Join(ycmdFiles, ", "))
+		return fmt.Errorf("в APK нет %s (%s) — другая версия прошивки?", noModelMsg, strings.Join(files, ", "))
 	}
 	// voiced reads the model at start, like the keys.
 	if up, _, _ := checkServices(e); up {
@@ -595,6 +605,27 @@ chmod -R a+rX %[5]s/yandex
 		return fixServices(e)
 	}
 	return nil
+}
+
+// checkYcmd: the three files are on the speaker and the model reads (they
+// are pulled, about 700 KB, and loaded here as voiced would).
+func checkYcmd(e *env) (bool, string, error) {
+	return checkFirmwareModel(e, ycmdDir, ycmdFiles, loadYcmd)
+}
+
+func fixYcmd(e *env) error {
+	return fixFirmwareModel(e, ycmdAPKDir, ycmdDir, ycmdFiles, loadYcmd,
+		"быстрые команды Яндекса недоступны", "модели быстрых команд")
+}
+
+// checkVAD: the neural VAD files are on the speaker and read as voiced expects.
+func checkVAD(e *env) (bool, string, error) {
+	return checkFirmwareModel(e, vadDir, vadFiles, loadVAD)
+}
+
+func fixVAD(e *env) error {
+	return fixFirmwareModel(e, vadAPKDir, vadDir, vadFiles, loadVAD,
+		"нейросетевой VAD недоступен", "модели детектора речи")
 }
 
 // The stock trigger words ship in the same APK; like the commands they are

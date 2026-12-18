@@ -484,6 +484,85 @@ func TestFixYcmdEmptyExtraction(t *testing.T) {
 	}
 }
 
+func stubLoadVAD(t *testing.T, f func(dir string) error) {
+	old := loadVAD
+	loadVAD = f
+	t.Cleanup(func() { loadVAD = old })
+}
+
+func TestCheckVAD(t *testing.T) {
+	log := filepath.Join(t.TempDir(), "scripts")
+	src := t.TempDir()
+	for _, f := range vadFiles {
+		os.WriteFile(filepath.Join(src, f), []byte("vad of "+f), 0o644)
+	}
+	var loaded []string
+	stubLoadVAD(t, func(dir string) error {
+		for _, f := range vadFiles {
+			b, _ := os.ReadFile(filepath.Join(dir, f))
+			loaded = append(loaded, string(b))
+		}
+		return nil
+	})
+	e := &env{u: newUI(false), d: modelDevice(log, src)}
+	if ok, _, err := checkVAD(e); err != nil || !ok {
+		t.Fatalf("in place: ok=%v err=%v", ok, err)
+	}
+	b, _ := os.ReadFile(log)
+	for i, f := range vadFiles {
+		if !strings.Contains(string(b), "test -s "+vadDir+"/"+f) {
+			t.Errorf("%s is not checked:\n%s", f, b)
+		}
+		if loaded[i] != "vad of "+f {
+			t.Errorf("%s pulled as %q", f, loaded[i])
+		}
+	}
+	e.d = fakeDevice("__librestation_rc=1\n")
+	if ok, _, err := checkVAD(e); err != nil || ok {
+		t.Fatalf("missing: ok=%v err=%v", ok, err)
+	}
+}
+
+func TestFixVAD(t *testing.T) {
+	// Missing APK.
+	e := &env{u: newUI(false), d: fakeDevice("__librestation_rc=1\n")}
+	if err := fixVAD(e); err == nil || !strings.Contains(err.Error(), "нет ServicesIosdk.apk") {
+		t.Fatalf("no apk err = %v", err)
+	}
+
+	// Empty extraction.
+	dir := t.TempDir()
+	last := filepath.Join(dir, "last")
+	e.d = &adb.Device{Serial: "fake", Command: func(args ...string) *exec.Cmd {
+		return exec.Command("sh", "-c", `in=$(cat); if [ -n "$in" ]; then printf '%s' "$in" >"$1"; else case "$(cat "$1")" in *"test -s"*) echo __librestation_rc=1;; *) echo __librestation_rc=0;; esac; fi`, "sh", last)
+	}}
+	if err := fixVAD(e); err == nil || !strings.Contains(err.Error(), "нет модели детектора речи") {
+		t.Fatalf("empty extraction err = %v", err)
+	}
+
+	// Extracts and moves into vadDir.
+	log := filepath.Join(t.TempDir(), "scripts")
+	e.d = &adb.Device{Serial: "fake", Command: func(args ...string) *exec.Cmd {
+		return exec.Command("sh", "-c", "cat >>\"$1\"; printf '__librestation_rc=0\\n'", "sh", log)
+	}}
+	stubLoadVAD(t, func(string) error { return nil })
+	if err := fixVAD(e); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(log)
+	for _, want := range []string{
+		"/vendor/xbin/busybox unzip -o " + ycmdAPK,
+		"'assets/quark/spotter_models/vad/*'",
+		"-d " + ycmdTmp + " || true",
+		"mv " + ycmdTmp + "/assets/quark/spotter_models/vad/words.txt " + vadDir + "/",
+		"rm -rf " + ycmdTmp,
+	} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("no %q in scripts:\n%s", want, b)
+		}
+	}
+}
+
 func TestDownloadRootfsVerifiesHash(t *testing.T) {
 	body := []byte("rootfs bytes")
 	sum := sha256.Sum256(body)

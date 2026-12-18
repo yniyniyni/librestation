@@ -23,6 +23,7 @@ import (
 	"voice/internal/tts"
 	"voice/internal/volume"
 	"voice/internal/wav"
+	"voice/internal/ycmd"
 )
 
 // assistantConfig are the assistant's flags.
@@ -53,7 +54,7 @@ type builtAssistant struct {
 func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel string, model func() string,
 	settings func() daemon.AssistantSettings, wakeWords func() []string,
 	act daemon.Actuator, sol *soloist.Client, sp *spotifyapi.Client, spk *speaker, alm *alarms.Manager, vol *volume.Sync,
-	bluetooth tools.BluetoothState, duckGain, duckPhone func(float64), led func(proto.Event)) builtAssistant {
+	bluetooth tools.BluetoothState, duckGain, duckPhone func(float64), led func(proto.Event), vadModel *ycmd.VADModel) builtAssistant {
 	link := newSpotifyLink(sp.Linked)
 	go link.run(ctx, spotifyLinkEvery)
 	music := func(t agent.Tool) agent.Tool { return then(t, link.Refresh) }
@@ -92,6 +93,10 @@ func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel stri
 		}
 	}()
 
+	var newVAD func() assistant.SpeechDetector
+	if vadModel != nil {
+		newVAD = func() assistant.SpeechDetector { return ycmd.NewVAD(vadModel) }
+	}
 	sess := assistant.New(assistant.Deps{
 		Agent:  ag,
 		TTS:    ttsChooser(settings, key, piperHealth{piper, piperDown}),
@@ -100,6 +105,7 @@ func buildAssistant(ctx context.Context, c assistantConfig, key, judgeModel stri
 		LED:    led,
 		Stock:  newStockSounds(c.sounds).Load,
 		Earcon: assistant.Earcon,
+		NewVAD: newVAD,
 		Live: func(lctx context.Context, handle string) (assistant.LiveSession, error) {
 			return geminilive.Dial(lctx, geminilive.Config{
 				Key: key, Model: c.liveModel, Voice: settings().Voice, Handle: handle,
