@@ -1,6 +1,7 @@
 package assistant
 
 import (
+	"fmt"
 	"math"
 	"math/rand"
 	"testing"
@@ -62,7 +63,7 @@ func near(got, want, tol time.Duration) bool { return got >= want-tol && got <= 
 func TestVADStartEndAndLimits(t *testing.T) {
 	r := rand.New(rand.NewSource(1))
 
-	e := newEndpointer(startLimit, floorDefault, nil)
+	e := newEndpointer(startLimit, floorDefault, nil, nil)
 	if res, at := feed(e, noise(r, 3900*time.Millisecond, quietDB)); res != epPending {
 		t.Fatalf("silence: %v after %v, want pending before 4 s", res, at)
 	}
@@ -70,7 +71,7 @@ func TestVADStartEndAndLimits(t *testing.T) {
 		t.Fatalf("silence 4.1 s: %v, want noSpeech", res)
 	}
 
-	e = newEndpointer(startLimit, floorDefault, nil)
+	e = newEndpointer(startLimit, floorDefault, nil, nil)
 	pcm := concat(noise(r, 500*time.Millisecond, quietDB), tone(time.Second, speechDB), noise(r, 2*time.Second, quietDB))
 	res, at := feed(e, pcm)
 	if res != epDone {
@@ -83,7 +84,7 @@ func TestVADStartEndAndLimits(t *testing.T) {
 		t.Errorf("utterance %v, want about 1.45 s with pre-roll and hangover", d)
 	}
 
-	e = newEndpointer(startLimit, floorDefault, nil)
+	e = newEndpointer(startLimit, floorDefault, nil, nil)
 	res, _ = feed(e, concat(noise(r, 500*time.Millisecond, quietDB), tone(12*time.Second, speechDB)))
 	if res != epDone {
 		t.Fatalf("long speech: %v, want done", res)
@@ -95,7 +96,7 @@ func TestVADStartEndAndLimits(t *testing.T) {
 
 func TestVADSpeechRightAway(t *testing.T) {
 	// The command often follows the wake word without a pause.
-	e := newEndpointer(startLimit, floorDefault, nil)
+	e := newEndpointer(startLimit, floorDefault, nil, nil)
 	r := rand.New(rand.NewSource(2))
 	res, _ := feed(e, concat(tone(time.Second, speechDB), noise(r, time.Second, quietDB)))
 	if res != epDone {
@@ -129,7 +130,7 @@ func TestVADFloorDefault(t *testing.T) {
 
 func TestVADQuietRequestRightAfterWake(t *testing.T) {
 	r := rand.New(rand.NewSource(5))
-	e := newEndpointer(startLimit, seeded(noise(r, 3*time.Second, quietDB)), nil)
+	e := newEndpointer(startLimit, seeded(noise(r, 3*time.Second, quietDB)), nil, nil)
 	res, _ := feed(e, concat(tone(time.Second, -40), noise(r, time.Second, quietDB)))
 	if res != epDone {
 		t.Fatalf("quiet request: %v, want done", res)
@@ -138,7 +139,7 @@ func TestVADQuietRequestRightAfterWake(t *testing.T) {
 
 func TestVADSteadyBackgroundNoStart(t *testing.T) {
 	r := rand.New(rand.NewSource(6))
-	e := newEndpointer(startLimit, seeded(noise(r, 3*time.Second, -35)), nil)
+	e := newEndpointer(startLimit, seeded(noise(r, 3*time.Second, -35)), nil, nil)
 	if res, at := feed(e, noise(r, startLimit+100*time.Millisecond, -35)); res != epNoSpeech {
 		t.Fatalf("steady background: %v after %v, want noSpeech", res, at)
 	}
@@ -154,7 +155,7 @@ func TestVADFloorIgnoresTriggerWord(t *testing.T) {
 
 func TestVADHangover(t *testing.T) {
 	r := rand.New(rand.NewSource(8))
-	e := newEndpointer(startLimit, floorDefault, nil)
+	e := newEndpointer(startLimit, floorDefault, nil, nil)
 	speech := concat(noise(r, 500*time.Millisecond, quietDB), tone(time.Second, speechDB))
 	if res, _ := feed(e, concat(speech, noise(r, time.Second, quietDB))); res != epDone {
 		t.Fatalf("got %v, want done", res)
@@ -194,5 +195,250 @@ func TestRecentKeepsTheLastSamples(t *testing.T) {
 	}
 	if n := testing.AllocsPerRun(100, func() { r.push(all[:1000]) }); n != 0 {
 		t.Errorf("push allocates %v times", n)
+	}
+}
+
+// fakeSpeechDetector scripts per-30ms-frame probabilities based on the RMS of
+// the delayed frame (to test lookahead compensation and non-speech filtering).
+// A frame whose sample amplitude matches tagNonSpeech stays low-prob even when
+// loud, while positive scripted probabilities pass through.
+type fakeSpeechDetector struct {
+	thr       float64
+	lookahead int
+	lagFrames int // 30ms frames matching lookahead (for delaying scripted probs)
+	probs     []float32
+	at        int
+	resets    int
+}
+
+func newFakeSpeechDetector(lookahead int, probs []float32) *fakeSpeechDetector {
+	return &fakeSpeechDetector{
+		thr:       0.9,
+		lookahead: lookahead,
+		lagFrames: (lookahead + 2) / 3,
+		probs:     probs,
+	}
+}
+
+func (f *fakeSpeechDetector) Threshold() float64 { return f.thr }
+func (f *fakeSpeechDetector) Lookahead() int     { return f.lookahead }
+func (f *fakeSpeechDetector) Reset() {
+	f.at = 0
+	f.resets++
+}
+func (f *fakeSpeechDetector) Push(pcm []float32, onFrame func(float32)) {
+	for n := 0; n+frameLen <= len(pcm); n += frameLen {
+		idx := f.at - f.lagFrames
+		f.at++
+		if idx < 0 || onFrame == nil {
+			continue
+		}
+		var p float32
+		if idx < len(f.probs) {
+			p = f.probs[idx]
+		}
+		onFrame(p)
+	}
+}
+
+func scriptFrames(segs ...struct {
+	n    int
+	prob float32
+}) []float32 {
+	var out []float32
+	for _, s := range segs {
+		for range s.n {
+			out = append(out, s.prob)
+		}
+	}
+	return out
+}
+
+func TestEndpointerNeuralVAD(t *testing.T) {
+	for _, lag := range []int{0, 11} {
+		t.Run(fmt.Sprintf("lookahead_%d", lag), func(t *testing.T) {
+			// Loud non-speech does not start because VAD says prob=0.05.
+			loudNonSpeech := noise(rand.New(rand.NewSource(1)), startLimit+time.Second, speechDB)
+			probs := scriptFrames(struct {
+				n    int
+				prob float32
+			}{200, 0.05})
+			e := newEndpointer(startLimit, floorDefault, nil, newFakeSpeechDetector(lag, probs))
+			if res, _ := feed(e, loudNonSpeech); res != epNoSpeech {
+				t.Fatalf("loud non-speech: %v, want epNoSpeech", res)
+			}
+
+			// 500ms quiet (17 frames), 1s speech (33 frames) with hysteresis (0.95 -> 0.65), then 1.5s silence.
+			probs = scriptFrames(
+				struct {
+					n    int
+					prob float32
+				}{17, 0.05},
+				struct {
+					n    int
+					prob float32
+				}{5, 0.95},
+				struct {
+					n    int
+					prob float32
+				}{28, 0.65}, // below startThr (0.9) but above stayThr (0.5)
+				struct {
+					n    int
+					prob float32
+				}{60, 0.05},
+			)
+			e = newEndpointer(startLimit, floorDefault, nil, newFakeSpeechDetector(lag, probs))
+			pcm := noise(rand.New(rand.NewSource(2)), 3*time.Second, quietDB)
+			res, at := feed(e, pcm)
+			if res != epDone {
+				t.Fatalf("speech: %v, want epDone", res)
+			}
+			wantEnd := 1500*time.Millisecond + endQuiet + time.Duration(e.lagFrames)*frameDur
+			if !near(at, wantEnd, 60*time.Millisecond) {
+				t.Fatalf("ended after %v, want ~%v", at, wantEnd)
+			}
+			if d := time.Duration(len(e.utterance())) * time.Second / rate; !near(d, 1450*time.Millisecond, 60*time.Millisecond) {
+				t.Fatalf("utterance %v, want ~1.45 s (pre-roll + speech + hangover)", d)
+			}
+
+			// Speech right across wake: acrossWake compensated for lag takes from=0.
+			probsImmediate := scriptFrames(
+				struct {
+					n    int
+					prob float32
+				}{33, 0.95},
+				struct {
+					n    int
+					prob float32
+				}{60, 0.05},
+			)
+			seed := noise(rand.New(rand.NewSource(3)), 300*time.Millisecond, quietDB)
+			e = newEndpointer(startLimit, floorDefault, seed, newFakeSpeechDetector(lag, probsImmediate))
+			if res, _ := feed(e, noise(rand.New(rand.NewSource(4)), 3*time.Second, quietDB)); res != epDone {
+				t.Fatalf("acrossWake: %v, want epDone", res)
+			}
+			if d := time.Duration(len(e.utterance())) * time.Second / rate; !near(d, 1450*time.Millisecond, 60*time.Millisecond) {
+				t.Fatalf("acrossWake utterance %v, want ~1.45 s (seed + speech + hangover)", d)
+			}
+
+			// Long continuous speech cuts at maxUtterance.
+			longProbs := scriptFrames(
+				struct {
+					n    int
+					prob float32
+				}{17, 0.05},
+				struct {
+					n    int
+					prob float32
+				}{500, 0.95},
+			)
+			e = newEndpointer(startLimit, floorDefault, nil, newFakeSpeechDetector(lag, longProbs))
+			if res, _ := feed(e, noise(rand.New(rand.NewSource(5)), 12*time.Second, quietDB)); res != epDone {
+				t.Fatalf("long utterance: %v, want epDone", res)
+			}
+			if d := time.Duration(len(e.utterance())) * time.Second / rate; !near(d, maxUtterance, 30*time.Millisecond) {
+				t.Fatalf("long utterance %v, want %v", d, maxUtterance)
+			}
+		})
+	}
+}
+
+func TestVoiceWatchNeuralVAD(t *testing.T) {
+	// 1. Speech hysteresis and end on scripted probs with lookahead=11.
+	probs := scriptFrames(
+		struct {
+			n    int
+			prob float32
+		}{6, 0.05}, // silence
+		struct {
+			n    int
+			prob float32
+		}{4, 0.95}, // start (>=0.9)
+		struct {
+			n    int
+			prob float32
+		}{10, 0.65}, // stays speaking (>=0.5)
+		struct {
+			n    int
+			prob float32
+		}{30, 0.1}, // ends after endQuiet
+	)
+	fd := newFakeSpeechDetector(11, probs)
+	var w voiceWatch
+	w.initVAD(fd)
+	w.arm()
+	if fd.resets != 1 {
+		t.Fatalf("arm resets = %d, want 1", fd.resets)
+	}
+	quietPCM := noise(rand.New(rand.NewSource(1)), 180*time.Millisecond, quietDB)
+	if w.push(quietPCM) {
+		t.Fatalf("ev during initial quiet: %v", w.ev)
+	}
+	// Push until evStart.
+	var gotStart, gotEnd bool
+	chunk := make([]int16, 320) // 20 ms, non-multiple of 480
+	for i := 0; i < 100; i++ {
+		w.push(chunk)
+		if w.ev&evStart != 0 {
+			gotStart = true
+			w.ev &^= evStart
+		}
+		if w.ev&evEnd != 0 {
+			gotEnd = true
+			break
+		}
+	}
+	if !gotStart || !gotEnd {
+		t.Fatalf("start=%v end=%v, want both", gotStart, gotEnd)
+	}
+
+	// 2. Barge-in requires BOTH aligned loud level (>= -25 dBFS) AND neural speech (>= 0.5).
+	bangProbs := scriptFrames(struct {
+		n    int
+		prob float32
+	}{40, 0.05}) // loud non-speech bang
+	var wb voiceWatch
+	wb.initVAD(newFakeSpeechDetector(11, bangProbs))
+	wb.arm()
+	wb.push(tone(500*time.Millisecond, -15))
+	if wb.ev&evLoud != 0 {
+		t.Fatalf("loud non-speech triggered evLoud")
+	}
+
+	// Quiet speech (-33 dBFS, like assistant echo residual) must not trigger evLoud.
+	echoProbs := scriptFrames(struct {
+		n    int
+		prob float32
+	}{40, 0.95})
+	var we voiceWatch
+	we.initVAD(newFakeSpeechDetector(11, echoProbs))
+	we.arm()
+	we.push(tone(500*time.Millisecond, -33))
+	if we.ev&evLoud != 0 {
+		t.Fatalf("quiet speech triggered evLoud")
+	}
+
+	// Loud speech (-18 dBFS) THEN dropping quiet during the 120ms lookahead still fires evLoud
+	// because db is aligned with the delayed neural prediction!
+	bargeProbs := scriptFrames(struct {
+		n    int
+		prob float32
+	}{10, 0.95})
+	var wl voiceWatch
+	wl.initVAD(newFakeSpeechDetector(11, bargeProbs))
+	wl.arm()
+	wl.push(concat(tone(150*time.Millisecond, -18), make([]int16, 200*rate/1000)))
+	if wl.ev&evLoud == 0 {
+		t.Fatalf("aligned loud speech did not trigger evLoud (ev=%v)", wl.ev)
+	}
+
+	// 3. Zero heap allocations in steady state.
+	var wa voiceWatch
+	wa.initVAD(newFakeSpeechDetector(11, nil))
+	wa.arm()
+	blk := make([]int16, 320)
+	wa.push(blk)
+	if n := testing.AllocsPerRun(100, func() { wa.push(blk) }); n != 0 {
+		t.Errorf("voiceWatch.push allocates %v times", n)
 	}
 }

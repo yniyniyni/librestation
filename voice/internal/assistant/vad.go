@@ -28,6 +28,11 @@ const (
 	// ran across the wake, so the utterance takes the whole seed.
 	acrossWake = 100 * time.Millisecond
 
+	vadAudioScale = 1.0 / 64  // channel 0 x1 -> ycmd.InputGain
+	vadLiveScale  = 1.0 / 128 // channel 0 xLiveGain (2) -> ycmd.InputGain
+	vadStayMax    = 0.5       // hysteresis threshold while already in speech
+	bargeInVADFor = 90 * time.Millisecond
+
 	// The noise floor comes from the audio before the listen starts: a low
 	// percentile of the frames in the last floorWindow, leaving out the most
 	// recent floorSkip (the trigger word, or the reply's tail).
@@ -53,12 +58,29 @@ func (r epResult) String() string {
 	return [...]string{"pending", "noSpeech", "done", "stalled"}[r]
 }
 
+// SpeechDetector scores 16 kHz audio (at ycmd.InputGain scale) with the
+// probability of human speech in [0, 1], one value per 10 ms frame.
+type SpeechDetector interface {
+	Push(pcm []float32, onFrame func(prob float32))
+	Reset()
+	Threshold() float64
+	Lookahead() int
+}
+
 // endpointer finds one utterance in a stream of 16 kHz audio, frame by
 // frame. It is fed blocks of any size. Its noise floor is fixed for the
 // listen: frames before the start may be the request itself.
 type endpointer struct {
 	startLimit int // frames to wait for the start
 	floor      float64
+
+	vad       SpeechDetector
+	lagFrames int
+	startThr  float32
+	stayThr   float32
+	fbuf      [frameLen]float32
+	maxP      float32
+	onProb    func(float32)
 
 	buf    []int16 // all audio taken in, whole frames only
 	part   []int16 // the unfinished frame
@@ -76,11 +98,24 @@ type endpointer struct {
 
 // newEndpointer starts a listen. seed is audio from before it opened: it
 // never starts the utterance or counts towards its end, it only gives
-// pre-roll (whole frames are kept, the newest).
-func newEndpointer(startLimit time.Duration, floor float64, seed []int16) *endpointer {
+// pre-roll (whole frames are kept, the newest). When vad is non-nil it
+// drives speech detection instead of the noise-floor energy threshold.
+func newEndpointer(startLimit time.Duration, floor float64, seed []int16, vad SpeechDetector) *endpointer {
 	seed = seed[len(seed)%frameLen:]
-	return &endpointer{startLimit: int(startLimit / frameDur), floor: floor,
-		buf: append([]int16(nil), seed...), seeded: len(seed)}
+	e := &endpointer{
+		startLimit: int(startLimit / frameDur),
+		floor:      floor,
+		vad:        vad,
+		buf:        append([]int16(nil), seed...),
+		seeded:     len(seed),
+	}
+	if vad != nil {
+		e.lagFrames = (vad.Lookahead() + 2) / 3
+		e.startThr = float32(vad.Threshold())
+		e.stayThr = min(float32(vadStayMax), e.startThr)
+		e.onProb = func(p float32) { e.maxP = max(e.maxP, p) }
+	}
+	return e
 }
 
 // push takes in pcm and says whether the utterance is over.
@@ -92,7 +127,17 @@ func (e *endpointer) push(pcm []int16) epResult {
 		if len(e.part) == frameLen {
 			e.buf = append(e.buf, e.part...)
 			e.part = e.part[:0]
-			e.frame(level(e.buf[len(e.buf)-frameLen:]))
+			fr := e.buf[len(e.buf)-frameLen:]
+			if e.vad == nil {
+				e.frame(level(fr), -1)
+				continue
+			}
+			for i, s := range fr {
+				e.fbuf[i] = float32(s) * vadAudioScale
+			}
+			e.maxP = 0
+			e.vad.Push(e.fbuf[:], e.onProb)
+			e.frame(0, e.maxP)
 		}
 	}
 	return e.res
@@ -101,34 +146,43 @@ func (e *endpointer) push(pcm []int16) epResult {
 // utterance is the audio found, once push returned epDone.
 func (e *endpointer) utterance() []int16 { return e.buf[e.from:e.end] }
 
-func (e *endpointer) frame(db float64) {
+func (e *endpointer) frame(db float64, prob float32) {
 	i := e.frames
 	e.frames++
-	speech := db >= e.floor+speechAbove
+	var speech bool
+	if e.vad == nil {
+		speech = db >= e.floor+speechAbove
+	} else if !e.started {
+		speech = prob >= e.startThr
+	} else {
+		speech = prob >= e.stayThr
+	}
 	if !e.started {
 		if !speech {
 			e.run = 0
 		} else if e.run++; e.run >= startFrames {
 			e.started = true
-			first := e.seeded + (i-startFrames+1)*frameLen
+			firstFrame := max(0, i-startFrames+1-e.lagFrames)
+			first := e.seeded + firstFrame*frameLen
 			e.from = max(0, first-samplesIn(preRoll))
-			if time.Duration(e.frames)*frameDur <= acrossWake {
+			if time.Duration(max(0, e.frames-e.lagFrames))*frameDur <= acrossWake {
 				e.from = 0
 			}
-			e.lastEnd = len(e.buf)
+			e.lastEnd = max(e.from, len(e.buf)-e.lagFrames*frameLen)
 		}
-		if !e.started && e.frames >= e.startLimit {
+		if !e.started && e.frames >= e.startLimit+e.lagFrames {
 			e.res = epNoSpeech
 		}
 		return
 	}
 	if speech {
-		e.quiet, e.lastEnd = 0, len(e.buf)
+		e.quiet = 0
+		e.lastEnd = max(e.from, len(e.buf)-e.lagFrames*frameLen)
 	} else {
 		e.quiet++
 	}
 	switch {
-	case len(e.buf)-e.from >= samplesIn(maxUtterance):
+	case len(e.buf)-e.lagFrames*frameLen-e.from >= samplesIn(maxUtterance):
 		e.end, e.res = e.from+samplesIn(maxUtterance), epDone
 	case e.quiet >= int(endQuiet/frameDur):
 		e.end, e.res = min(e.lastEnd+samplesIn(hangover), len(e.buf)), epDone
@@ -236,13 +290,23 @@ const (
 	evLoud                         // loud enough for long enough to barge in
 )
 
-// voiceWatch is the local VAD on the LiveAudio stream: the endpointer's
-// start and end rules against a noise floor fixed when it is armed, and the
+// voiceWatch is the local VAD on the LiveAudio stream: the neural speech
+// detector when available (or the noise-floor threshold otherwise), plus the
 // absolute barge-in level. It is fed every block, under amu.
 type voiceWatch struct {
 	lv    levels
 	seen  int // lv frames already judged
 	floor float64
+
+	vad       SpeechDetector
+	part      [frameLen]int16
+	partN     int
+	fbuf      [frameLen]float32
+	lagFrames int
+	startThr  float32
+	stayThr   float32
+	maxP      float32
+	onProb    func(float32)
 
 	run, quiet, loud int
 	speaking         bool
@@ -250,31 +314,84 @@ type voiceWatch struct {
 	peak             float64 // the loudest frame since the last readPeak
 }
 
+func (w *voiceWatch) initVAD(vad SpeechDetector) {
+	w.vad = vad
+	w.lagFrames = (vad.Lookahead() + 2) / 3
+	w.startThr = float32(vad.Threshold())
+	w.stayThr = min(float32(vadStayMax), w.startThr)
+	w.onProb = func(p float32) { w.maxP = max(w.maxP, p) }
+}
+
 // arm takes a new noise floor from the recent audio and forgets the past.
 func (w *voiceWatch) arm() {
 	w.floor = w.lv.floor()
 	w.run, w.quiet, w.loud, w.speaking, w.ev = 0, 0, 0, false, 0
+	if w.vad != nil {
+		w.vad.Reset()
+	}
 }
 
 // push takes in pcm and reports whether a new event was noted.
 func (w *voiceWatch) push(pcm []int16) bool {
-	w.lv.push(pcm)
+	if w.vad == nil {
+		w.lv.push(pcm)
+		before := w.ev
+		w.seen = max(w.seen, w.lv.frames-len(w.lv.ring))
+		for ; w.seen < w.lv.frames; w.seen++ {
+			w.frame(w.lv.ring[w.seen%len(w.lv.ring)], -1)
+		}
+		return w.ev != before
+	}
 	before := w.ev
-	w.seen = max(w.seen, w.lv.frames-len(w.lv.ring))
-	for ; w.seen < w.lv.frames; w.seen++ {
-		w.frame(w.lv.ring[w.seen%len(w.lv.ring)])
+	for len(pcm) > 0 {
+		n := min(frameLen-w.partN, len(pcm))
+		copy(w.part[w.partN:], pcm[:n])
+		w.partN += n
+		pcm = pcm[n:]
+		if w.partN < frameLen {
+			continue
+		}
+		w.partN = 0
+		w.lv.push(w.part[:])
+		for i, s := range w.part {
+			w.fbuf[i] = float32(s) * vadLiveScale
+		}
+		w.maxP = 0
+		w.vad.Push(w.fbuf[:], w.onProb)
+		db := w.lv.ring[(w.lv.frames-1)%len(w.lv.ring)]
+		w.seen = w.lv.frames
+		w.frame(db, w.maxP)
 	}
 	return w.ev != before
 }
 
-func (w *voiceWatch) frame(db float64) {
+func (w *voiceWatch) frame(db float64, prob float32) {
 	w.peak = max(w.peak, db)
-	if db < bargeInDBFS {
-		w.loud = 0
-	} else if w.loud++; w.loud == int(bargeInFor/frameDur) {
-		w.ev |= evLoud
+	if w.vad == nil {
+		if db < bargeInDBFS {
+			w.loud = 0
+		} else if w.loud++; w.loud == int(bargeInFor/frameDur) {
+			w.ev |= evLoud
+		}
+	} else {
+		dbAligned := db
+		if w.lagFrames > 0 && w.lv.frames > w.lagFrames {
+			dbAligned = w.lv.ring[(w.lv.frames-1-w.lagFrames)%len(w.lv.ring)]
+		}
+		if dbAligned < bargeInDBFS || prob < w.stayThr {
+			w.loud = 0
+		} else if w.loud++; w.loud == int(bargeInVADFor/frameDur) {
+			w.ev |= evLoud
+		}
 	}
-	speech := db >= w.floor+speechAbove
+	var speech bool
+	if w.vad == nil {
+		speech = db >= w.floor+speechAbove
+	} else if !w.speaking {
+		speech = prob >= w.startThr
+	} else {
+		speech = prob >= w.stayThr
+	}
 	if !w.speaking {
 		if !speech {
 			w.run = 0

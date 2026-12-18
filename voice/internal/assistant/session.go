@@ -78,6 +78,8 @@ type Deps struct {
 	Now  func() time.Time // nil = time.Now
 	// Earcon is the sound played as a request begins; nil = none.
 	Earcon func() ([]int16, int)
+	// NewVAD builds a streaming neural speech detector; nil uses the energy VAD.
+	NewVAD func() SpeechDetector
 }
 
 // Status is the session's state for the panel.
@@ -140,6 +142,9 @@ func New(d Deps) *Session {
 		lq:     make([]int16, 0, maxLiveQueued),
 		lnote:  make(chan struct{}, 1),
 		vnote:  make(chan struct{}, 1),
+	}
+	if d.NewVAD != nil {
+		s.watch.initVAD(d.NewVAD())
 	}
 	s.st = Status{State: "idle", At: d.Now()}
 	return s
@@ -439,7 +444,11 @@ func (s *Session) listen(ctx context.Context, gen int, state string, limit time.
 		s.amu.Unlock()
 	}()
 	s.set(gen, state, "listening")
-	ep := newEndpointer(limit, floor, s.seed)
+	var vad SpeechDetector
+	if s.d.NewVAD != nil {
+		vad = s.d.NewVAD()
+	}
+	ep := newEndpointer(limit, floor, s.seed, vad)
 	switch r := ep.push(left.heard); r {
 	case epNoSpeech:
 		return nil, r
