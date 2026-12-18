@@ -37,6 +37,7 @@ var quickCommands = map[string]quickCommand{
 	"громче":    {"louder", "volume"},
 	"тише":      {"quieter", "volume"},
 	"продолжи":  {"play", "play"},
+	"играй":     {"play", "play"},
 	// Two-word commands of the model, named by its words joined with a space.
 	"включи блютуз":  {"bt_on", "bluetooth"},
 	"выключи блютуз": {"bt_off", "bluetooth"},
@@ -49,7 +50,7 @@ var quickGroups = []struct{ id, words string }{
 	{"next", "дальше, следующий"},
 	{"prev", "назад"},
 	{"volume", "громче, тише"},
-	{"play", "продолжи"},
+	{"play", "продолжи, играй"},
 	{"bluetooth", "включи блютуз, выключи блютуз"},
 }
 
@@ -217,6 +218,8 @@ func (d *Daemon) onCommand(cmd string, conf float64) {
 		action = q.action
 	case q.group == "volume":
 		action = q.action // nothing plays, but the ring shows it and it is easily undone
+	case cmd == "играй":
+		action = "play" // idle: start/resume playback even if nothing played recently
 	case q.action == "play" && (now.Sub(d.lastPlaying) <= playWindow || now.Sub(d.started) <= playWindow):
 		action = "play" // Spotify resumes where it was
 	}

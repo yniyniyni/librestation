@@ -158,7 +158,7 @@ func TestPlayingActions(t *testing.T) {
 	for _, c := range []struct{ cmd, want string }{
 		{"стоп", "pause"}, {"хватит", "pause"}, {"пауза", "pause"},
 		{"дальше", "next"}, {"следующий", "next"}, {"назад", "prev"},
-		{"громче", "louder"}, {"тише", "quieter"}, {"продолжи", ""},
+		{"громче", "louder"}, {"тише", "quieter"}, {"продолжи", ""}, {"играй", ""},
 	} {
 		t.Run(c.cmd, func(t *testing.T) {
 			d, f, a, _, done := cmdTest(t)
@@ -182,7 +182,7 @@ func TestPlayingActions(t *testing.T) {
 	}
 	d, f, a, _, _ := cmdTest(t)
 	say(d, "включи свет")
-	say(d, "играй")
+	say(d, "домой")
 	idle(t, f, a)
 	if n := len(d.state().Hits); n != 0 {
 		t.Fatalf("%d hits for unused commands", n)
@@ -698,5 +698,69 @@ func TestBluetoothGroupListed(t *testing.T) {
 	}
 	if !slices.Contains(stockCommandNames, "включи блютуз") || !slices.Contains(stockCommandNames, "выключи блютуз") {
 		t.Fatal("stock names")
+	}
+}
+
+func TestPlayCommandAnytime(t *testing.T) {
+	// Works long after playback stopped and long after startup.
+	d, f, _, clock, done := cmdTest(t)
+	d.ObservePlayback("paused")
+	*clock = clock.Add(time.Hour)
+	say(d, "играй")
+	<-done
+	if g := f.got(); !slices.Equal(g, []string{"play"}) {
+		t.Fatalf("after 1h pause: actuator %v", g)
+	}
+	if h := lastHit(t, d); !h.Fired || h.Action != "play" {
+		t.Fatalf("hit %+v", h)
+	}
+
+	// Works when nothing has ever played and voiced started long ago.
+	d2, f2, _, _, done2 := cmdTest(t)
+	d2.ObservePlayback("paused")
+	d2.lastPlaying = time.Time{}
+	say(d2, "играй")
+	<-done2
+	if g := f2.got(); !slices.Equal(g, []string{"play"}) {
+		t.Fatalf("never played: actuator %v", g)
+	}
+
+	// Respects Quick.Off and Quick.Disabled["play"].
+	d3, f3, a3, _, _ := cmdTest(t)
+	d3.ObservePlayback("paused")
+	d3.settings.Quick.Off = true
+	say(d3, "играй")
+	d3.settings.Quick = QuickSettings{Disabled: map[string]bool{"play": true}}
+	say(d3, "играй")
+	idle(t, f3, a3)
+
+	// Debounced during assistant sessions.
+	for _, st := range []string{"listening", "speaking"} {
+		d4, f4, a4, _, _ := cmdTest(t)
+		d4.ObservePlayback("paused")
+		a4.setState(st)
+		say(d4, "играй")
+		idle(t, f4, a4)
+		if h := lastHit(t, d4); h.Fired || !h.Debounced {
+			t.Fatalf("%s: hit %+v", st, h)
+		}
+	}
+
+	// Debounced and does not stop a ringing alarm/timer.
+	d5, f5, a5, _, _ := cmdTest(t)
+	d5.ObservePlayback("paused")
+	r := &fakeRing{on: true}
+	d5.opt.Ring = r
+	say(d5, "играй")
+	idle(t, f5, a5)
+	if r.stops != 0 {
+		t.Fatalf("ring stops = %d, want 0", r.stops)
+	}
+	if h := lastHit(t, d5); h.Fired || !h.Debounced {
+		t.Fatalf("during ring: hit %+v", h)
+	}
+
+	if !stockCommandName("играй") {
+		t.Fatal(`stockCommandName("играй") = false`)
 	}
 }

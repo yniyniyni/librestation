@@ -45,7 +45,7 @@ type TakeResult struct {
 
 // stockCommandNames are the command names of the Yandex model; with the
 // model loaded they belong to it, not to user-enrolled words.
-var stockCommandNames = []string{"стоп", "хватит", "пауза", "продолжи", "дальше", "следующий", "назад", "громче", "тише", "включи блютуз", "выключи блютуз"}
+var stockCommandNames = []string{"стоп", "хватит", "пауза", "продолжи", "играй", "дальше", "следующий", "назад", "громче", "тише", "включи блютуз", "выключи блютуз"}
 
 // stockCommandName reports whether name is one of the stock command names,
 // ignoring case and surrounding spaces, or would be stored as one (wordID).
